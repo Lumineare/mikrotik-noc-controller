@@ -133,13 +133,13 @@ export const BatchScriptModal: React.FC<BatchScriptModalProps> = ({
     selectedIds.size > 0 ? Math.round((completedCount / selectedIds.size) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-backdrop animate-fade-in">
       <div
-        className="w-full max-w-4xl bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden font-mono flex flex-col max-h-[90vh]"
+        className="w-full max-w-4xl glass-modal rounded-2xl overflow-hidden font-mono flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+        <div className="flex items-center justify-between px-5 py-3.5 glass-modal-header">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <Terminal className="w-4 h-4 text-indigo-600" />
             <span>Batch Scripting & Fleet Automation Gateway</span>

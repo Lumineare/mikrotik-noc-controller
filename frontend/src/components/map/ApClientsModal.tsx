@@ -19,6 +19,13 @@ import {
 } from 'lucide-react';
 import { ApPlacement } from '../../types';
 import { api } from '../../api/client';
+import { AlertModal } from '../AlertModal';
+import {
+  classifySsidGroup,
+  SsidGroupFilter,
+  ssidGroupBadgeClass,
+  ssidGroupLabel,
+} from '../../utils/ssidGroup';
 
 interface ApClientsModalProps {
   isOpen: boolean;
@@ -42,6 +49,7 @@ interface ClientInfo {
   uptime: string;
   bytes: string;
   interface: string;
+  ssid?: string;
 }
 
 const BRAND_PRESETS = [
@@ -82,6 +90,7 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [clients, setClients] = useState<ClientInfo[]>([]);
   const [filterQuery, setFilterQuery] = useState('');
+  const [ssidGroupFilter, setSsidGroupFilter] = useState<SsidGroupFilter>('all');
   const [kickingMac, setKickingMac] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -92,6 +101,7 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
   const [editCustomName, setEditCustomName] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [savingAlias, setSavingAlias] = useState(false);
+  const [aliasSaveError, setAliasSaveError] = useState<string | null>(null);
 
   const fetchClients = async () => {
     if (!placement) return;
@@ -178,22 +188,38 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
       setFeedback(`Perangkat ${editingClient.mac} berhasil diidentifikasi sebagai "${finalBrand} ${finalModel}".`);
       setEditingClient(null);
     } catch (err: any) {
-      alert('Gagal menyimpan identitas perangkat: ' + err.message);
+      setAliasSaveError(err?.message || 'Gagal menyimpan identitas perangkat');
     } finally {
       setSavingAlias(false);
       setTimeout(() => setFeedback(null), 3500);
     }
   };
 
-  const filtered = clients.filter((c) =>
-    (c.mac || '').toLowerCase().includes(filterQuery.toLowerCase()) ||
-    (c.brand || '').toLowerCase().includes(filterQuery.toLowerCase()) ||
-    (c.model_series || '').toLowerCase().includes(filterQuery.toLowerCase()) ||
-    (c.device_name || '').toLowerCase().includes(filterQuery.toLowerCase()) ||
-    (c.vendor || '').toLowerCase().includes(filterQuery.toLowerCase()) ||
-    (c.ip || '').toLowerCase().includes(filterQuery.toLowerCase()) ||
-    (c.interface || '').toLowerCase().includes(filterQuery.toLowerCase())
+  const ssidGroupCounts = clients.reduce(
+    (acc, c) => {
+      acc[classifySsidGroup(c.ssid, c.interface)] += 1;
+      return acc;
+    },
+    { rsu: 0, free_rsu: 0, other: 0 }
   );
+
+  const filtered = clients.filter((c) => {
+    if (ssidGroupFilter !== 'all' && classifySsidGroup(c.ssid, c.interface) !== ssidGroupFilter) {
+      return false;
+    }
+    const q = filterQuery.toLowerCase().trim();
+    if (!q) return true;
+    return (
+      (c.mac || '').toLowerCase().includes(q) ||
+      (c.brand || '').toLowerCase().includes(q) ||
+      (c.model_series || '').toLowerCase().includes(q) ||
+      (c.device_name || '').toLowerCase().includes(q) ||
+      (c.vendor || '').toLowerCase().includes(q) ||
+      (c.ip || '').toLowerCase().includes(q) ||
+      (c.ssid || '').toLowerCase().includes(q) ||
+      (c.interface || '').toLowerCase().includes(q)
+    );
+  });
 
   const getSignalBadge = (dbm: number | null) => {
     if (dbm === null) return { text: 'N/A', color: 'text-slate-400 bg-slate-100' };
@@ -234,8 +260,8 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
-      <div className="bg-white border border-slate-200 rounded-3xl p-5 max-w-3xl w-full shadow-2xl text-slate-900 space-y-4 max-h-[85vh] flex flex-col">
+    <div className="fixed inset-0 glass-backdrop flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+      <div className="glass-modal rounded-2xl p-5 max-w-3xl w-full text-slate-900 space-y-4 max-h-[85vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 shrink-0">
           <div className="flex items-center gap-3">
@@ -282,16 +308,67 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
           </div>
         )}
 
-        {/* Search & Filter */}
-        <div className="relative shrink-0">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Cari brand (Samsung, Apple, Xiaomi, Infinix), seri model, nama alias, IP, atau MAC..."
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500 text-slate-800"
-          />
+        {/* Search & SSID Filter */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+          <div className="inline-flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl border border-slate-200 text-[11px] font-mono shrink-0">
+            <button
+              type="button"
+              onClick={() => setSsidGroupFilter('all')}
+              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                ssidGroupFilter === 'all'
+                  ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Semua ({clients.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSsidGroupFilter('rsu')}
+              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                ssidGroupFilter === 'rsu'
+                  ? 'bg-blue-600 text-white font-bold shadow-2xs'
+                  : 'text-blue-700 hover:bg-blue-50'
+              }`}
+            >
+              RSU ({ssidGroupCounts.rsu})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSsidGroupFilter('free_rsu')}
+              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                ssidGroupFilter === 'free_rsu'
+                  ? 'bg-emerald-600 text-white font-bold shadow-2xs'
+                  : 'text-emerald-700 hover:bg-emerald-50'
+              }`}
+            >
+              Free RSU ({ssidGroupCounts.free_rsu})
+            </button>
+            {ssidGroupCounts.other > 0 && (
+              <button
+                type="button"
+                onClick={() => setSsidGroupFilter('other')}
+                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                  ssidGroupFilter === 'other'
+                    ? 'bg-slate-700 text-white font-bold shadow-2xs'
+                    : 'text-slate-600 hover:bg-slate-200/70'
+                }`}
+              >
+                Lainnya ({ssidGroupCounts.other})
+              </button>
+            )}
+          </div>
+
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Cari brand, seri model, alias, SSID, IP, atau MAC..."
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500 text-slate-800"
+            />
+          </div>
         </div>
 
         {/* Clients Table */}
@@ -321,7 +398,11 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((c) => {
                   const sig = getSignalBadge(c.signal_dbm);
-                  const is5g = c.interface.includes('wlan2') || c.interface.includes('5');
+                  const is5g =
+                    c.interface.includes('wlan2') ||
+                    c.interface.includes('wlan4') ||
+                    c.interface.includes('5');
+                  const ssidGrp = classifySsidGroup(c.ssid, c.interface);
 
                   return (
                     <tr key={c.mac} className="hover:bg-slate-50/70 transition-colors">
@@ -374,17 +455,25 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
                         </div>
                       </td>
 
-                      {/* Band / Radio */}
+                      {/* Band / Radio & SSID */}
                       <td className="py-2.5 px-3 font-mono">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            is5g
-                              ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                              : 'bg-blue-50 text-blue-700 border border-blue-200'
-                          }`}
-                        >
-                          {is5g ? '5 GHz' : '2.4 GHz'} ({c.interface})
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-bold ${ssidGroupBadgeClass(ssidGrp)}`}
+                            title={c.ssid || ssidGroupLabel(ssidGrp)}
+                          >
+                            {c.ssid || ssidGroupLabel(ssidGrp)}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                              is5g
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                : 'bg-slate-100 text-slate-600 border border-slate-200'
+                            }`}
+                          >
+                            {is5g ? '5 GHz' : '2.4 GHz'} · {c.interface}
+                          </span>
+                        </div>
                       </td>
 
                       {/* Sinyal (RSSI) */}
@@ -449,8 +538,8 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
 
       {/* MODAL EDIT BRAND & SERI PERANGKAT */}
       {editingClient && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-60 animate-in fade-in duration-150">
-          <div className="bg-white border border-slate-200 rounded-3xl p-5 max-w-lg w-full shadow-2xl text-slate-900 space-y-4">
+        <div className="fixed inset-0 glass-backdrop flex items-center justify-center p-4 z-60 animate-in fade-in duration-150">
+          <div className="glass-modal rounded-2xl p-5 max-w-lg w-full text-slate-900 space-y-4">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
@@ -602,6 +691,14 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
           </div>
         </div>
       )}
+
+      <AlertModal
+        isOpen={!!aliasSaveError}
+        title="Gagal Menyimpan Identitas Perangkat"
+        message={aliasSaveError || undefined}
+        type="error"
+        onClose={() => setAliasSaveError(null)}
+      />
     </div>
   );
 };

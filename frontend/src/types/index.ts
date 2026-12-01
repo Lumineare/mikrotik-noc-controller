@@ -639,6 +639,8 @@ export interface TelegramConfig {
   notify_on_ethernet_downgrade: boolean;
   notify_on_rf_conflict: boolean;
   check_interval_sec: number;
+  down_confirm_strikes?: number;
+  down_cooldown_sec?: number;
 }
 
 export interface TelegramAlertRecord {
@@ -748,6 +750,11 @@ export interface LocatorStats {
   roamed_clients_count: number;
   roams_today: number;
   band_distribution: Record<string, number>;
+  ssid_group_counts?: {
+    rsu: number;
+    free_rsu: number;
+    other: number;
+  };
   top_roamers: Array<{
     mac: string;
     ip?: string;

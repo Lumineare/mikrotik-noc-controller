@@ -511,8 +511,8 @@ export const DeviceWorkspace: React.FC<DeviceWorkspaceProps> = ({
 
       {/* MODAL: REBOOT CONFIRMATION */}
       {showRebootModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-rose-200 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-md p-6 space-y-4 animate-scaleIn">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
                 <RotateCcw className="w-5 h-5" />
@@ -562,8 +562,8 @@ export const DeviceWorkspace: React.FC<DeviceWorkspaceProps> = ({
 
       {/* MODAL: EDIT IDENTITY */}
       {showIdentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-md p-6 space-y-4 animate-scaleIn">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
                 <Tag className="w-5 h-5" />
@@ -620,8 +620,8 @@ export const DeviceWorkspace: React.FC<DeviceWorkspaceProps> = ({
 
       {/* MODAL: EXPORT CONFIGURATION */}
       {showExportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col p-6 space-y-4 animate-scaleIn">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
@@ -701,8 +701,8 @@ export const DeviceWorkspace: React.FC<DeviceWorkspaceProps> = ({
 
       {/* MODAL: BACKUP SYSTEM */}
       {showBackupModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-md p-6 space-y-4 animate-scaleIn">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0">

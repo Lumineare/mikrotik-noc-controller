@@ -1130,13 +1130,19 @@ def build_wireless(mt):
     clients = _safe(lambda: mt.get("/interface/wireless/registration-table"), [], "regtable")
     prof = {p.get("name"): p for p in _safe(
         lambda: mt.get("/interface/wireless/security-profiles"), [], "secprof")}
+    iface_ssid_map = {
+        w.get("name"): (w.get("ssid") or "").strip()
+        for w in wl
+        if w.get("name")
+    }
 
     by_iface: dict[str, list] = {}
     for c in clients:
         mac = c.get("mac-address") or ""
         ip = c.get("last-ip") or ""
+        iface_name = c.get("interface")
         dev_info = resolve_client_device(mac, ip)
-        by_iface.setdefault(c.get("interface"), []).append({
+        by_iface.setdefault(iface_name, []).append({
             "mac": mac,
             "ip": ip,
             "brand": dev_info.get("brand") or "",
@@ -1153,7 +1159,8 @@ def build_wireless(mt):
             "uptime": c.get("uptime"),
             "bytes": c.get("bytes"),
             "frames": c.get("frames"),
-            "interface": c.get("interface"),
+            "interface": iface_name,
+            "ssid": iface_ssid_map.get(iface_name, ""),
         })
 
     ifaces = []
@@ -2443,13 +2450,36 @@ def probe_fleet_clients_and_record():
                 port=int(d.get("port", 8728)),
                 plaintext_login=True,
             )
-            pool.set_timeout(1.2)
+            pool.set_timeout(1.8)
             api = pool.get_api()
+            wl_list = api.get_resource("/interface/wireless").get()
             res = api.get_resource("/interface/wireless/registration-table").get()
             pool.disconnect()
-            return (d, res)
+            master_bands: dict[str, str] = {}
+            iface_ssid: dict[str, str] = {}
+            iface_band: dict[str, str] = {}
+            for w in wl_list or []:
+                wn = w.get("name") or ""
+                if not wn:
+                    continue
+                iface_ssid[wn] = (w.get("ssid") or "").strip()
+                m_if = w.get("master-interface") or ""
+                if not m_if or m_if == "none":
+                    b_raw = (w.get("band") or "").lower()
+                    b_lbl = "5 GHz" if ("5ghz" in b_raw or "wlan2" in wn.lower()) else "2.4 GHz"
+                    master_bands[wn] = b_lbl
+                    iface_band[wn] = b_lbl
+            for w in wl_list or []:
+                wn = w.get("name") or ""
+                m_if = w.get("master-interface") or ""
+                if wn and m_if and m_if != "none":
+                    iface_band[wn] = master_bands.get(
+                        m_if,
+                        "5 GHz" if ("wlan2" in m_if.lower() or "5g" in wn.lower()) else "2.4 GHz",
+                    )
+            return (d, res, iface_ssid, iface_band)
         except Exception:
-            return (d, None)
+            return (d, None, {}, {})
 
     with ThreadPoolExecutor(max_workers=30) as ex:
         results = list(ex.map(_probe_dev, devs))
@@ -2458,7 +2488,7 @@ def probe_fleet_clients_and_record():
     now_str = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
 
     client_map = {}
-    for d, reg_list in results:
+    for d, reg_list, iface_ssid, iface_band in results:
         if not reg_list:
             continue
         for r in reg_list:
@@ -2470,11 +2500,19 @@ def probe_fleet_clients_and_record():
             if mac in client_map:
                 if (sig_dbm or -999) <= (client_map[mac]["sig_dbm"] or -999):
                     continue
+            iface_name = r.get("interface") or ""
+            resolved_ssid = (r.get("ssid") or "").strip() or iface_ssid.get(iface_name, "")
+            resolved_band = iface_band.get(
+                iface_name,
+                "5 GHz" if ("wlan2" in iface_name.lower() or "5g" in iface_name.lower()) else "2.4 GHz",
+            )
             client_map[mac] = {
                 "device": d,
                 "reg": r,
                 "sig_raw": sig_raw,
                 "sig_dbm": sig_dbm,
+                "ssid": resolved_ssid,
+                "band": resolved_band,
             }
 
     new_clients = 0
@@ -2504,7 +2542,8 @@ def probe_fleet_clients_and_record():
                 sig_dbm = item["sig_dbm"]
                 ip = r.get("last-ip") or ""
                 iface = r.get("interface") or ""
-                band = "5 GHz" if ("wlan2" in iface.lower() or "5g" in iface.lower()) else "2.4 GHz"
+                band = item.get("band") or ("5 GHz" if ("wlan2" in iface.lower() or "5g" in iface.lower()) else "2.4 GHz")
+                client_ssid = item.get("ssid") or ""
                 dev_info = resolve_client_device(mac, ip)
 
                 if mac not in existing:
@@ -2520,7 +2559,7 @@ def probe_fleet_clients_and_record():
                         dev_info.get("device_type", "unknown"), dev_info.get("vendor", ""),
                         1 if dev_info.get("is_custom_name") else 0,
                         1 if dev_info.get("is_randomized") else 0,
-                        d["id"], d["name"], d["host"], iface, band, r.get("ssid", ""), sig_dbm, sig_raw,
+                        d["id"], d["name"], d["host"], iface, band, client_ssid, sig_dbm, sig_raw,
                         r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""), now, now
                     ))
                     c.execute("""
@@ -2529,7 +2568,7 @@ def probe_fleet_clients_and_record():
                          to_ap_id, to_ap_name, to_signal_dbm, to_band, to_interface, to_ssid, to_ip, details)
                         VALUES (?, ?, ?, 'ASSOCIATED', NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
-                        now, now_str, mac, d["id"], d["name"], sig_dbm, band, iface, r.get("ssid", ""), ip,
+                        now, now_str, mac, d["id"], d["name"], sig_dbm, band, iface, client_ssid, ip,
                         f"Terhubung pertama kali ke {d['name']}"
                     ))
                     existing[mac] = {"ap_id": d["id"], "ap_name": d["name"], "signal_dbm": sig_dbm, "roam_count": 0, "first_seen": now}
@@ -2549,7 +2588,7 @@ def probe_fleet_clients_and_record():
                             ip, dev_info["device_name"], dev_info.get("brand", ""), dev_info.get("model_series", ""),
                             dev_info.get("device_type", "unknown"), dev_info.get("vendor", ""),
                             1 if dev_info.get("is_randomized") else 0,
-                            d["id"], d["name"], d["host"], iface, band, r.get("ssid", ""),
+                            d["id"], d["name"], d["host"], iface, band, client_ssid,
                             sig_dbm, sig_raw, r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""),
                             now, new_roam_count, mac
                         ))
@@ -2560,7 +2599,7 @@ def probe_fleet_clients_and_record():
                             last_seen = ?, status = 'online', roam_count = ?
                             WHERE mac = ? AND is_custom_name = 1
                         """, (
-                            d["id"], d["name"], d["host"], iface, band, r.get("ssid", ""),
+                            d["id"], d["name"], d["host"], iface, band, client_ssid,
                             sig_dbm, sig_raw, r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""),
                             now, new_roam_count, mac
                         ))
@@ -2571,17 +2610,16 @@ def probe_fleet_clients_and_record():
                             VALUES (?, ?, ?, 'ROAMED', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             now, now_str, mac, prev["ap_id"], prev["ap_name"], prev.get("signal_dbm"),
-                            d["id"], d["name"], sig_dbm, band, iface, r.get("ssid", ""), ip,
+                            d["id"], d["name"], sig_dbm, band, iface, client_ssid, ip,
                             f"Roaming dari {prev['ap_name']} ({prev.get('signal_dbm')} dBm) ke {d['name']} ({sig_dbm} dBm)"
                         ))
                         existing[mac] = {"ap_id": d["id"], "ap_name": d["name"], "signal_dbm": sig_dbm, "roam_count": new_roam_count, "first_seen": prev.get("first_seen", now)}
                     else:
-                        # Refresh identity fields too: a row first seen before the
-                        # IEEE OUI table existed must not keep a stale/generic name
-                        # forever just because the client never roamed.
+                        # Refresh identity, interface, band, and ssid fields too
                         c.execute("""
                             UPDATE client_presence SET
                             ip = ?, device_name = ?, brand = ?, model_series = ?, device_type = ?, vendor = ?, is_randomized = ?,
+                            interface = ?, band = ?, ssid = ?,
                             signal_dbm = ?, signal_raw = ?, tx_rate = ?, rx_rate = ?, uptime = ?,
                             last_seen = ?, status = 'online'
                             WHERE mac = ? AND (is_custom_name IS NULL OR is_custom_name = 0)
@@ -2589,16 +2627,19 @@ def probe_fleet_clients_and_record():
                             ip, dev_info["device_name"], dev_info.get("brand", ""), dev_info.get("model_series", ""),
                             dev_info.get("device_type", "unknown"), dev_info.get("vendor", ""),
                             1 if dev_info.get("is_randomized") else 0,
+                            iface, band, client_ssid,
                             sig_dbm, sig_raw, r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""),
                             now, mac
                         ))
                         c.execute("""
                             UPDATE client_presence SET
-                            ip = ?, signal_dbm = ?, signal_raw = ?, tx_rate = ?, rx_rate = ?, uptime = ?,
+                            ip = ?, interface = ?, band = ?, ssid = ?,
+                            signal_dbm = ?, signal_raw = ?, tx_rate = ?, rx_rate = ?, uptime = ?,
                             last_seen = ?, status = 'online'
                             WHERE mac = ? AND is_custom_name = 1
                         """, (
-                            ip, sig_dbm, sig_raw, r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""),
+                            ip, iface, band, client_ssid,
+                            sig_dbm, sig_raw, r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""),
                             now, mac
                         ))
 
@@ -2644,6 +2685,8 @@ def api_clients_locator(
     query: str = "",
     status: str = "all",
     band: str = "all",
+    ssid_group: str = "all",
+    ssid: str = "",
     ap_id: str = "",
     roamed_only: bool = False,
     weak_signal: bool = False,
@@ -2664,9 +2707,9 @@ def api_clients_locator(
                 q = f"%{query.strip()}%"
                 conditions.append("""(
                     mac LIKE ? OR ip LIKE ? OR device_name LIKE ? OR brand LIKE ? 
-                    OR model_series LIKE ? OR vendor LIKE ? OR ap_name LIKE ?
+                    OR model_series LIKE ? OR vendor LIKE ? OR ap_name LIKE ? OR ssid LIKE ?
                 )""")
-                params.extend([q, q, q, q, q, q, q])
+                params.extend([q, q, q, q, q, q, q, q])
 
             if status in ["online", "offline"]:
                 conditions.append("status = ?")
@@ -2675,6 +2718,29 @@ def api_clients_locator(
             if band in ["2.4 GHz", "5 GHz"]:
                 conditions.append("band = ?")
                 params.append(band)
+
+            sg = (ssid_group or "all").strip().lower()
+            if sg == "free_rsu":
+                conditions.append("LOWER(COALESCE(ssid, '')) LIKE '%free%'")
+            elif sg == "rsu":
+                conditions.append(
+                    "(LOWER(COALESCE(ssid, '')) NOT LIKE '%free%' "
+                    "AND (LOWER(COALESCE(ssid, '')) LIKE '%rsu%' "
+                    "OR LOWER(COALESCE(ssid, '')) LIKE '%anwar%' "
+                    "OR LOWER(COALESCE(ssid, '')) LIKE '%rsam%'))"
+                )
+            elif sg == "other":
+                conditions.append(
+                    "(TRIM(COALESCE(ssid, '')) != '' "
+                    "AND LOWER(ssid) NOT LIKE '%free%' "
+                    "AND LOWER(ssid) NOT LIKE '%rsu%' "
+                    "AND LOWER(ssid) NOT LIKE '%anwar%' "
+                    "AND LOWER(ssid) NOT LIKE '%rsam%')"
+                )
+
+            if ssid.strip():
+                conditions.append("ssid = ?")
+                params.append(ssid.strip())
 
             if ap_id.strip():
                 conditions.append("ap_id = ?")
@@ -2751,6 +2817,18 @@ def api_clients_locator_stats():
             c.execute("SELECT band, COUNT(*) FROM client_presence WHERE status = 'online' GROUP BY band")
             band_dist = {r[0]: r[1] for r in c.fetchall() if r[0]}
 
+            # SSID group distribution (RSU vs Free RSU vs Lainnya)
+            c.execute("SELECT COALESCE(ssid, ''), COUNT(*) FROM client_presence WHERE status = 'online' GROUP BY COALESCE(ssid, '')")
+            ssid_group_counts = {"rsu": 0, "free_rsu": 0, "other": 0}
+            for s_name, cnt in c.fetchall():
+                low = (s_name or "").strip().lower()
+                if "free" in low:
+                    ssid_group_counts["free_rsu"] += cnt
+                elif any(k in low for k in ("rsu", "anwar", "rsam")):
+                    ssid_group_counts["rsu"] += cnt
+                elif low:
+                    ssid_group_counts["other"] += cnt
+
             # Top roaming clients
             c.execute("""
                 SELECT mac, ip, device_name, brand, model_series, device_type, ap_name, roam_count, signal_dbm
@@ -2794,6 +2872,7 @@ def api_clients_locator_stats():
                 "roamed_clients_count": roamed_clients,
                 "roams_today": roams_today,
                 "band_distribution": band_dist,
+                "ssid_group_counts": ssid_group_counts,
                 "top_roamers": top_roamers,
                 "recent_roams": recent_roams,
                 "top_aps": top_aps
@@ -4861,6 +4940,10 @@ def api_optimize_and_push(req: OptimizeAndPushReq):
 # ---------------------------------------------------------------- Telegram NOC Bot & Alert Worker
 TELEGRAM_CONFIG_FILE = BASE / "telegram_config.json"
 DEVICE_PREV_STATES = {}
+DEVICE_FAIL_STREAKS = {}
+DEVICE_ALERTED_DOWN = {}
+DEVICE_DOWN_SINCE = {}
+DEVICE_CPU_STREAKS = {}
 LAST_ALERT_TIMES = {}
 
 DEFAULT_TELEGRAM_CONFIG = {
@@ -4873,7 +4956,9 @@ DEFAULT_TELEGRAM_CONFIG = {
     "cpu_threshold_pct": 80,
     "notify_on_ethernet_downgrade": True,
     "notify_on_rf_conflict": True,
-    "check_interval_sec": 30
+    "check_interval_sec": 30,
+    "down_confirm_strikes": 3,
+    "down_cooldown_sec": 300,
 }
 
 def load_telegram_config():
@@ -4980,6 +5065,8 @@ class TelegramConfigReq(BaseModel):
     notify_on_ethernet_downgrade: bool = True
     notify_on_rf_conflict: bool = True
     check_interval_sec: int = 30
+    down_confirm_strikes: int = 3
+    down_cooldown_sec: int = 300
 
 @app.get("/api/telegram/config")
 def api_get_telegram_config():
@@ -5017,7 +5104,9 @@ def api_save_telegram_config(req: TelegramConfigReq):
         "cpu_threshold_pct": max(10, min(100, req.cpu_threshold_pct)),
         "notify_on_ethernet_downgrade": req.notify_on_ethernet_downgrade,
         "notify_on_rf_conflict": req.notify_on_rf_conflict,
-        "check_interval_sec": max(10, min(300, req.check_interval_sec))
+        "check_interval_sec": max(10, min(300, req.check_interval_sec)),
+        "down_confirm_strikes": max(1, min(10, req.down_confirm_strikes)),
+        "down_cooldown_sec": max(60, min(3600, req.down_cooldown_sec)),
     }
     save_telegram_config(updated)
     return {"status": "ok", "message": "Konfigurasi bot Telegram RSAM NOC berhasil disimpan!"}
@@ -5160,6 +5249,212 @@ def api_clear_telegram_history():
     db_clear_alerts()
     return {"status": "ok", "message": "Riwayat alert Telegram berhasil dibersihkan dari database."}
 
+def _format_alert_duration(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec} detik"
+    mins, rem = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins} menit {rem} detik" if rem else f"{mins} menit"
+    hours, rem_m = divmod(mins, 60)
+    return f"{hours} jam {rem_m} menit" if rem_m else f"{hours} jam"
+
+
+def _probe_device_for_telegram(dev: dict, cfg: dict) -> dict:
+    """Cek konektivitas AP via port API 8728 dengan 1x retry cepat untuk meredam glitch sesaat."""
+    dev_host = dev.get("host")
+    is_online = False
+    cpu_load = 0
+    ethernet_downgraded = []
+    last_err = ""
+
+    for attempt in range(2):
+        try:
+            with get_device_lock(dev_host), MT(dev) as mt:
+                is_online = True
+                if cfg.get("notify_on_high_cpu"):
+                    try:
+                        res_res = mt.resource("/system/resource").get()
+                        if res_res:
+                            cpu_load = int(res_res[0].get("cpu-load", 0))
+                    except Exception:
+                        pass
+
+                if cfg.get("notify_on_ethernet_downgrade"):
+                    try:
+                        eth_res = mt.resource("/interface/ethernet").get()
+                        for eth in eth_res:
+                            speed = eth.get("speed", "").lower()
+                            name = eth.get("name", "")
+                            running = eth.get("running") == "true" or eth.get("running") is True
+                            if running and ("100m" in speed or "10m" in speed):
+                                ethernet_downgraded.append(f"{name} ({speed})")
+                    except Exception:
+                        pass
+                break
+        except Exception as e:
+            is_online = False
+            last_err = f"{type(e).__name__}: {e}"
+            if attempt == 0:
+                time.sleep(1.5)
+
+    return {
+        "is_online": is_online,
+        "cpu_load": cpu_load,
+        "ethernet_downgraded": ethernet_downgraded,
+        "error": last_err,
+    }
+
+
+def _evaluate_device_telegram_alert(
+    dev: dict,
+    probe: dict,
+    cfg: dict,
+    now_ts: float,
+    sender=send_telegram_alert,
+) -> list[str]:
+    """Evaluasi transisi status AP dengan konfirmasi beruntun (anti-flapping) dan cooldown."""
+    sent_events: list[str] = []
+    dev_id = dev.get("id")
+    dev_name = dev.get("name", dev_id)
+    dev_host = dev.get("host")
+    dev_group = dev.get("group", "RSAM")
+
+    is_online = bool(probe.get("is_online"))
+    cpu_load = int(probe.get("cpu_load") or 0)
+    ethernet_downgraded = probe.get("ethernet_downgraded") or []
+
+    strikes_needed = max(1, min(10, int(cfg.get("down_confirm_strikes", 3) or 3)))
+    down_cooldown = max(60, min(3600, int(cfg.get("down_cooldown_sec", 300) or 300)))
+    prev_online = DEVICE_PREV_STATES.get(dev_id, None)
+
+    if prev_online is None:
+        # Inisialisasi baseline saat server baru hidup — jangan kirim alert palsu saat boot.
+        DEVICE_PREV_STATES[dev_id] = is_online
+        DEVICE_FAIL_STREAKS[dev_id] = 0
+        DEVICE_ALERTED_DOWN[dev_id] = False
+        DEVICE_DOWN_SINCE.pop(dev_id, None)
+    elif not is_online:
+        DEVICE_CPU_STREAKS[dev_id] = 0
+        if prev_online is True:
+            streak = DEVICE_FAIL_STREAKS.get(dev_id, 0) + 1
+            DEVICE_FAIL_STREAKS[dev_id] = streak
+            if dev_id not in DEVICE_DOWN_SINCE:
+                DEVICE_DOWN_SINCE[dev_id] = now_ts
+
+            if streak >= strikes_needed:
+                DEVICE_PREV_STATES[dev_id] = False
+                if cfg.get("notify_on_down") and not DEVICE_ALERTED_DOWN.get(dev_id):
+                    last_alert = LAST_ALERT_TIMES.get(f"{dev_id}_down", 0)
+                    if now_ts - last_alert >= down_cooldown:
+                        down_elapsed = now_ts - DEVICE_DOWN_SINCE.get(dev_id, now_ts)
+                        msg = (
+                            f"<b>🚨 [RSAM NOC ALERT - PERANGKAT TERPUTUS]</b>\n"
+                            f"<b>Perangkat:</b> {dev_name}\n"
+                            f"<b>Lokasi/Ruang:</b> {dev_group}\n"
+                            f"<b>IP Address:</b> <code>{dev_host}</code>\n"
+                            f"<b>Status:</b> ❌ OFFLINE (Socket port 8728 timeout, {streak}x cek berturut-turut)\n"
+                            f"<b>Durasi Cek:</b> {_format_alert_duration(down_elapsed)}\n"
+                            f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now_ts))} WIB\n"
+                            f"<i>Tindakan: Segera periksa koneksi kabel UTP PoE switch.</i>"
+                        )
+                        sender(msg, cfg)
+                        DEVICE_ALERTED_DOWN[dev_id] = True
+                        LAST_ALERT_TIMES[f"{dev_id}_down"] = now_ts
+                        sent_events.append("down")
+        else:
+            # Sudah berstatus terkonfirmasi offline; jika sebelumnya tertahan cooldown dan sekarang masih mati, kirim alert.
+            if (
+                dev_id in DEVICE_DOWN_SINCE
+                and cfg.get("notify_on_down")
+                and not DEVICE_ALERTED_DOWN.get(dev_id)
+            ):
+                last_alert = LAST_ALERT_TIMES.get(f"{dev_id}_down", 0)
+                if now_ts - last_alert >= down_cooldown:
+                    down_elapsed = now_ts - DEVICE_DOWN_SINCE[dev_id]
+                    msg = (
+                        f"<b>🚨 [RSAM NOC ALERT - PERANGKAT TERPUTUS]</b>\n"
+                        f"<b>Perangkat:</b> {dev_name}\n"
+                        f"<b>Lokasi/Ruang:</b> {dev_group}\n"
+                        f"<b>IP Address:</b> <code>{dev_host}</code>\n"
+                        f"<b>Status:</b> ❌ OFFLINE (Masih terputus sejak {_format_alert_duration(down_elapsed)} lalu)\n"
+                        f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now_ts))} WIB\n"
+                        f"<i>Tindakan: Segera periksa koneksi kabel UTP PoE switch.</i>"
+                    )
+                    sender(msg, cfg)
+                    DEVICE_ALERTED_DOWN[dev_id] = True
+                    LAST_ALERT_TIMES[f"{dev_id}_down"] = now_ts
+                    sent_events.append("down")
+    else:
+        # Perangkat merespons normal — reset streak kegagalan.
+        DEVICE_FAIL_STREAKS[dev_id] = 0
+        if DEVICE_ALERTED_DOWN.get(dev_id):
+            down_since = DEVICE_DOWN_SINCE.get(dev_id)
+            if cfg.get("notify_on_recovery"):
+                dur_line = (
+                    f"<b>Durasi Terputus:</b> {_format_alert_duration(now_ts - down_since)}\n"
+                    if down_since is not None
+                    else ""
+                )
+                msg = (
+                    f"<b>✅ [RSAM NOC RESOLVED - PERANGKAT KEMBALI ONLINE]</b>\n"
+                    f"<b>Perangkat:</b> {dev_name}\n"
+                    f"<b>Lokasi/Ruang:</b> {dev_group}\n"
+                    f"<b>IP Address:</b> <code>{dev_host}</code>\n"
+                    f"<b>Status:</b> 🟢 ONLINE (Socket terhubung normal)\n"
+                    f"{dur_line}"
+                    f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now_ts))} WIB"
+                )
+                sender(msg, cfg)
+                sent_events.append("recovery")
+            DEVICE_ALERTED_DOWN[dev_id] = False
+            # Sengaja TIDAK menghapus LAST_ALERT_TIMES[f"{dev_id}_down"] agar cooldown anti-flapping tetap berlaku.
+        DEVICE_DOWN_SINCE.pop(dev_id, None)
+        DEVICE_PREV_STATES[dev_id] = True
+
+    # 3. Alert High CPU (> threshold selama minimal 2x cek berturut-turut)
+    thresh = cfg.get("cpu_threshold_pct", 80)
+    if is_online and cpu_load >= thresh and cfg.get("notify_on_high_cpu"):
+        cpu_streak = DEVICE_CPU_STREAKS.get(dev_id, 0) + 1
+        DEVICE_CPU_STREAKS[dev_id] = cpu_streak
+        if cpu_streak >= 2:
+            last_cpu_alert = LAST_ALERT_TIMES.get(f"{dev_id}_cpu", 0)
+            if now_ts - last_cpu_alert > 600:  # debounce 10 min
+                msg = (
+                    f"<b>⚠️ [RSAM NOC WARNING - BEBAN CPU TINGGI]</b>\n"
+                    f"<b>Perangkat:</b> {dev_name}\n"
+                    f"<b>Lokasi/Ruang:</b> {dev_group}\n"
+                    f"<b>IP Address:</b> <code>{dev_host}</code>\n"
+                    f"<b>Beban CPU:</b> 🔴 <b>{cpu_load}%</b> (Threshold: {thresh}%)\n"
+                    f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now_ts))} WIB\n"
+                    f"<i>Periksa antrean traffic klien atau loop broadcast jaringan.</i>"
+                )
+                sender(msg, cfg)
+                LAST_ALERT_TIMES[f"{dev_id}_cpu"] = now_ts
+                sent_events.append("cpu")
+    else:
+        DEVICE_CPU_STREAKS[dev_id] = 0
+
+    # 4. Alert Ethernet Downgrade ke 100M
+    if is_online and ethernet_downgraded and cfg.get("notify_on_ethernet_downgrade"):
+        last_eth_alert = LAST_ALERT_TIMES.get(f"{dev_id}_eth", 0)
+        if now_ts - last_eth_alert > 1800:  # debounce 30 min
+            msg = (
+                f"<b>⚠️ [RSAM NOC WARNING - LINK ETHERNET FLAP / DOWNGRADE]</b>\n"
+                f"<b>Perangkat:</b> {dev_name}\n"
+                f"<b>Lokasi/Ruang:</b> {dev_group}\n"
+                f"<b>IP Address:</b> <code>{dev_host}</code>\n"
+                f"<b>Port Terdampak:</b> {', '.join(ethernet_downgraded)}\n"
+                f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now_ts))} WIB\n"
+                f"<i>Port hanya bernegosiasi pada 100 Mbps (seharusnya Gigabit 1000 Mbps). Indikasi pin UTP rusak atau crimping RJ45 longgar.</i>"
+            )
+            sender(msg, cfg)
+            LAST_ALERT_TIMES[f"{dev_id}_eth"] = now_ts
+            sent_events.append("eth")
+
+    return sent_events
+
+
 # Background thread monitoring loop
 def telegram_alert_monitor_thread():
     while True:
@@ -5167,114 +5462,32 @@ def telegram_alert_monitor_thread():
             cfg = load_telegram_config()
             if cfg.get("enabled") and (cfg.get("bot_token") and cfg.get("chat_id")):
                 devices = load_devices()
-                now_ts = time.time()
+                if devices:
+                    max_w = min(12, max(1, len(devices)))
+                    probe_results: list[tuple[dict, dict]] = []
+                    with ThreadPoolExecutor(max_workers=max_w) as pool:
+                        futures = {
+                            pool.submit(_probe_device_for_telegram, dev, cfg): dev
+                            for dev in devices
+                        }
+                        for fut in as_completed(futures):
+                            dev = futures[fut]
+                            try:
+                                res = fut.result()
+                            except Exception as e:
+                                res = {
+                                    "is_online": False,
+                                    "cpu_load": 0,
+                                    "ethernet_downgraded": [],
+                                    "error": str(e),
+                                }
+                            probe_results.append((dev, res))
 
-                for dev in devices:
-                    dev_id = dev.get("id")
-                    dev_name = dev.get("name", dev_id)
-                    dev_host = dev.get("host")
-                    dev_group = dev.get("group", "RSAM")
-                    
-                    # Cek konektivitas via socket 8728
-                    is_online = False
-                    cpu_load = 0
-                    ethernet_downgraded = []
+                    now_ts = time.time()
+                    for dev, res in probe_results:
+                        _evaluate_device_telegram_alert(dev, res, cfg, now_ts)
 
-                    try:
-                        with get_device_lock(dev_host), MT(dev) as mt:
-                            is_online = True
-                            # Ambil data CPU jika monitoring CPU aktif
-                            if cfg.get("notify_on_high_cpu"):
-                                try:
-                                    res_res = mt.resource("/system/resource").get()
-                                    if res_res:
-                                        cpu_load = int(res_res[0].get("cpu-load", 0))
-                                except Exception:
-                                    pass
-
-                            # Ambil data ethernet interface jika monitoring downgrade aktif
-                            if cfg.get("notify_on_ethernet_downgrade"):
-                                try:
-                                    eth_res = mt.resource("/interface/ethernet").get()
-                                    for eth in eth_res:
-                                        speed = eth.get("speed", "").lower()
-                                        name = eth.get("name", "")
-                                        running = eth.get("running") == "true" or eth.get("running") is True
-                                        if running and ("100m" in speed or "10m" in speed):
-                                            ethernet_downgraded.append(f"{name} ({speed})")
-                                except Exception:
-                                    pass
-                    except Exception:
-                        is_online = False
-
-                    prev_online = DEVICE_PREV_STATES.get(dev_id, None)
-
-                    # 1. Alert AP Down (Hanya jika sebelumnya online dan sekarang mati)
-                    if prev_online is True and not is_online and cfg.get("notify_on_down"):
-                        last_alert = LAST_ALERT_TIMES.get(f"{dev_id}_down", 0)
-                        if now_ts - last_alert > 300: # debounce 5 min
-                            msg = (
-                                f"<b>🚨 [RSAM NOC ALERT - PERANGKAT TERPUTUS]</b>\n"
-                                f"<b>Perangkat:</b> {dev_name}\n"
-                                f"<b>Lokasi/Ruang:</b> {dev_group}\n"
-                                f"<b>IP Address:</b> <code>{dev_host}</code>\n"
-                                f"<b>Status:</b> ❌ OFFLINE (Socket port 8728 timeout)\n"
-                                f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S')} WIB\n"
-                                f"<i>Tindakan: Segera periksa koneksi kabel UTP PoE switch.</i>"
-                            )
-                            send_telegram_alert(msg, cfg)
-                            LAST_ALERT_TIMES[f"{dev_id}_down"] = now_ts
-
-                    # 2. Alert AP Recovery (Kembali online)
-                    elif prev_online is False and is_online and cfg.get("notify_on_recovery"):
-                        msg = (
-                            f"<b>✅ [RSAM NOC RESOLVED - PERANGKAT KEMBALI ONLINE]</b>\n"
-                            f"<b>Perangkat:</b> {dev_name}\n"
-                            f"<b>Lokasi/Ruang:</b> {dev_group}\n"
-                            f"<b>IP Address:</b> <code>{dev_host}</code>\n"
-                            f"<b>Status:</b> 🟢 ONLINE (Socket terhubung normal)\n"
-                            f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S')} WIB"
-                        )
-                        send_telegram_alert(msg, cfg)
-                        LAST_ALERT_TIMES.pop(f"{dev_id}_down", None)
-
-                    # Simpan state online terakhir
-                    DEVICE_PREV_STATES[dev_id] = is_online
-
-                    # 3. Alert High CPU (> threshold)
-                    thresh = cfg.get("cpu_threshold_pct", 80)
-                    if is_online and cpu_load >= thresh and cfg.get("notify_on_high_cpu"):
-                        last_cpu_alert = LAST_ALERT_TIMES.get(f"{dev_id}_cpu", 0)
-                        if now_ts - last_cpu_alert > 600: # debounce 10 min
-                            msg = (
-                                f"<b>⚠️ [RSAM NOC WARNING - BEBAN CPU TINGGI]</b>\n"
-                                f"<b>Perangkat:</b> {dev_name}\n"
-                                f"<b>Lokasi/Ruang:</b> {dev_group}\n"
-                                f"<b>IP Address:</b> <code>{dev_host}</code>\n"
-                                f"<b>Beban CPU:</b> 🔴 <b>{cpu_load}%</b> (Threshold: {thresh}%)\n"
-                                f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S')} WIB\n"
-                                f"<i>Periksa antrean traffic klien atau loop broadcast jaringan.</i>"
-                            )
-                            send_telegram_alert(msg, cfg)
-                            LAST_ALERT_TIMES[f"{dev_id}_cpu"] = now_ts
-
-                    # 4. Alert Ethernet Downgrade ke 100M
-                    if is_online and ethernet_downgraded and cfg.get("notify_on_ethernet_downgrade"):
-                        last_eth_alert = LAST_ALERT_TIMES.get(f"{dev_id}_eth", 0)
-                        if now_ts - last_eth_alert > 1800: # debounce 30 min
-                            msg = (
-                                f"<b>⚠️ [RSAM NOC WARNING - LINK ETHERNET FLAP / DOWNGRADE]</b>\n"
-                                f"<b>Perangkat:</b> {dev_name}\n"
-                                f"<b>Lokasi/Ruang:</b> {dev_group}\n"
-                                f"<b>IP Address:</b> <code>{dev_host}</code>\n"
-                                f"<b>Port Terdampak:</b> {', '.join(ethernet_downgraded)}\n"
-                                f"<b>Waktu:</b> {time.strftime('%Y-%m-%d %H:%M:%S')} WIB\n"
-                                f"<i>Port hanya bernegosiasi pada 100 Mbps (seharusnya Gigabit 1000 Mbps). Indikasi pin UTP rusak atau crimping RJ45 longgar.</i>"
-                            )
-                            send_telegram_alert(msg, cfg)
-                            LAST_ALERT_TIMES[f"{dev_id}_eth"] = now_ts
-
-            interval = max(10, cfg.get("check_interval_sec", 30))
+            interval = max(10, int(cfg.get("check_interval_sec", 30) or 30))
         except Exception:
             interval = 30
         time.sleep(interval)
@@ -5310,9 +5523,13 @@ RRM_DEFAULT = {
     "apply_steering": False,
     "apply_roam": True,        # kick & blokir MAC di AP lemah (<= -75 dBm) agar pindah ke AP terdekat
     "roam_thr_dbm": -75.0,     # kick & blokir hanya saat sinyal klien di AP itu <= ini
+    "roam_extreme_dbm": -80.0, # fallback kick klien ekstrem lemah (<= -80 dBm) meski tanpa histori AP tetangga
     "roam_alt_min_dbm": -67.0, # AP alternatif minimal sekuat ini, kalau tidak klien yatim
     "roam_margin_db": 7.0,     # histeresis: selisih minimal agar layak dipaksa pindah
     "roam_expire_min": 10,     # entry ACL dicabut otomatis setelah ini
+    "auto_roam_24h": False,    # opsional: jalankan kick sticky client 24 jam tanpa ubah channel/TX power
+    "roam_interval_min": 3,    # interval cek Auto-Roam 24 jam (menit)
+    "last_roam_ts": 0.0,
     "min_gain_pct": 15.0,      # do not touch a working network for less than this
     "quiet_start": "01:00",    # auto-push only inside this window unless no clients attached
     "quiet_end": "05:00",
@@ -5867,23 +6084,37 @@ def build_rrm_plan(include_dfs: bool | None = None, duration: int | None = None,
         try:
             with get_device_lock(d["host"]), MT(d) as mt:
                 wl = mt.resource("/interface/wireless").get()
-                i2 = next((w["name"] for w in wl if _band_of(w) == "2g"), None)
-                i5 = next((w["name"] for w in wl if _band_of(w) == "5g"), None)
+                masters_2g = [w["name"] for w in wl if not w.get("master-interface") and _band_of(w) == "2g"]
+                masters_5g = [w["name"] for w in wl if not w.get("master-interface") and _band_of(w) == "5g"]
+                ifaces_2g = list(masters_2g) + [
+                    w["name"] for w in wl if w.get("master-interface") in masters_2g
+                ]
+                ifaces_5g = list(masters_5g) + [
+                    w["name"] for w in wl if w.get("master-interface") in masters_5g
+                ]
                 clients = mt.resource("/interface/wireless/registration-table").get()
-            return d, i2, i5, clients
+            return d, ifaces_2g, ifaces_5g, clients
         except Exception:
-            return d, None, None, None
+            return d, [], [], None
 
     with ThreadPoolExecutor(max_workers=min(len(devs), 16) or 1) as ex:
-        for d, i2, i5, clients in ex.map(_fetch_dev_clients, devs):
+        for d, ifaces_2g, ifaces_5g, clients in ex.map(_fetch_dev_clients, devs):
             if clients is None:
                 continue
-            c2 = [c for c in clients if c.get("interface") == i2]
+            set_2g, set_5g = set(ifaces_2g), set(ifaces_5g)
+            c2 = [c for c in clients if c.get("interface") in set_2g]
             ap_2g = next((a for a in aps if a.get("device_id") == d["id"] and a.get("band") == "2g"), None)
             dense_2g = rrm.is_dense_2g(ap_2g) if ap_2g else False
-            rules = rrm.steering_rules(i2, i5, [{"mac": c.get("mac-address"),
-                                                "signal_strength": c.get("signal-strength")} for c in c2],
-                                       dense_2g=dense_2g)
+            rules = rrm.steering_rules(
+                ifaces_2g,
+                ifaces_5g,
+                [{
+                    "mac": c.get("mac-address"),
+                    "interface": c.get("interface"),
+                    "signal_strength": c.get("signal-strength"),
+                } for c in c2],
+                dense_2g=dense_2g,
+            )
             for r in rules:
                 r["device_id"] = d["id"]
             steering.extend(rules)
@@ -5897,13 +6128,23 @@ def build_rrm_plan(include_dfs: bool | None = None, duration: int | None = None,
                 except (TypeError, ValueError):
                     live_rssi = None
                 current[mac] = {"device": d["id"], "interface": iface,
-                                "band": "2g" if iface == i2 else ("5g" if iface == i5 else "?"),
+                                "band": "2g" if iface in set_2g else ("5g" if iface in set_5g else "?"),
                                 "rssi": live_rssi}
 
-    roam = rrm.plan_roam(seen, current,
-                         thr_dbm=float(cfg.get("roam_thr_dbm", -75.0)),
-                         alt_min_dbm=float(cfg.get("roam_alt_min_dbm", -67.0)),
-                         margin_db=float(cfg.get("roam_margin_db", 7.0)))
+    aps_with_neighbours = {
+        a.get("device_id")
+        for a in aps
+        if a.get("device_id") and len(rrm._fleet_neighbours(a)) >= 1
+    }
+    roam = rrm.plan_roam(
+        seen,
+        current,
+        thr_dbm=float(cfg.get("roam_thr_dbm", -75.0)),
+        alt_min_dbm=float(cfg.get("roam_alt_min_dbm", -67.0)),
+        margin_db=float(cfg.get("roam_margin_db", 7.0)),
+        extreme_weak_dbm=float(cfg.get("roam_extreme_dbm", -80.0)),
+        aps_with_neighbours=aps_with_neighbours or None,
+    )
 
     return {
         "ok": True,
@@ -6603,8 +6844,13 @@ def _apply_steering_rules(rules: list[dict]) -> list[dict]:
                 acl = mt.resource("/interface/wireless/access-list")
                 # ACL RouterOS tidak punya unique-key: add berulang = entri ganda.
                 if not acl.get(comment=r["comment"]):
-                    acl.add(interface=r["interface"], signal_range=r["signal_range"],
-                            authentication="no", forwarding="no", comment=r["comment"])
+                    acl.add(**{
+                        "interface": r["interface"],
+                        "signal-range": r["signal_range"],
+                        "authentication": "no",
+                        "forwarding": "no",
+                        "comment": r["comment"],
+                    })
                 created = acl.get(comment=r["comment"])
                 kicked = []
                 weak_macs = {m.upper() for m in (r.get("affected_macs") or []) if m}
@@ -6642,16 +6888,35 @@ def _apply_roam_rules(rules: list[dict], expire_min: int = 10) -> list[dict]:
         try:
             with get_device_lock(dev["host"]), MT(dev) as mt:
                 acl = mt.resource("/interface/wireless/access-list")
-                for old in acl.get():
-                    if str(old.get("comment") or "").startswith(ROAM_PREFIX) and \
-                            str(old.get("comment") or "").endswith(f"-{r['mac']}"):
+                existing_acls = acl.get()
+                first_global_id = None
+                for old in existing_acls:
+                    cmt = str(old.get("comment") or "")
+                    if cmt.startswith(ROAM_PREFIX) and cmt.endswith(f"-{r['mac']}"):
                         try:
                             acl.remove(id=old["id"])
                         except Exception:
                             pass
-                acl.add(**{"mac-address": r["mac"], "signal-range": r["signal_range"],
-                           "authentication": "no", "forwarding": "no",
-                           "interface": r.get("interface") or "", "comment": comment})
+                    elif first_global_id is None and (
+                        cmt.startswith(MIN_RSSI_ALLOW_PREFIX) or cmt.startswith(MIN_RSSI_REJECT_PREFIX)
+                    ):
+                        first_global_id = old.get("id")
+                add_params = {
+                    "mac-address": r["mac"],
+                    "signal-range": r["signal_range"],
+                    "authentication": "no",
+                    "forwarding": "no",
+                    "disabled": "no",
+                    "interface": r.get("interface") or "all",
+                    "comment": comment,
+                }
+                if first_global_id:
+                    try:
+                        acl.add(**{**add_params, "place-before": first_global_id})
+                    except Exception:
+                        acl.add(**add_params)
+                else:
+                    acl.add(**add_params)
                 created = acl.get(comment=comment)
                 kicked = False
                 reg = mt.resource("/interface/wireless/registration-table")
@@ -6876,8 +7141,8 @@ def api_rrm_apply(req: RrmApplyReq):
                                 f"{did}/{entry['interface']}: frequency tetap {now.get('frequency')}")
                         acl = mt.resource("/interface/wireless/access-list")
                         for r in acl.get():
-                            if r.get("comment") == "RRM-steer-5g" or \
-                                    str(r.get("comment") or "").startswith(ROAM_PREFIX):
+                            cmt = str(r.get("comment") or "")
+                            if cmt.startswith("RRM-steer-5g") or cmt.startswith(ROAM_PREFIX):
                                 acl.remove(id=r["id"])
                 except Exception as e:
                     rb_info.setdefault("rollback_errors", []).append(
@@ -6941,8 +7206,8 @@ def api_rrm_rollback(req: RrmRollbackReq):
                     restored += 1
                 acl = mt.resource("/interface/wireless/access-list")
                 for r in acl.get():
-                    if r.get("comment") == "RRM-steer-5g" or \
-                            str(r.get("comment") or "").startswith(ROAM_PREFIX):
+                    cmt = str(r.get("comment") or "")
+                    if cmt.startswith("RRM-steer-5g") or cmt.startswith(ROAM_PREFIX):
                         acl.remove(id=r["id"])
                         acl_removed += 1
         except Exception:
@@ -7204,6 +7469,102 @@ def _settle_clients(before, sample, max_drop, timeout=45.0, step=3.0, min_ok=Non
     return before if last is None else last
 
 
+_AUTO_ROAM_STATE: dict = {
+    "last_run_at": None,
+    "last_ts": 0.0,
+    "planned": 0,
+    "kicked": 0,
+    "applied": 0,
+    "last_error": None,
+}
+
+
+def _run_lightweight_roam_pass(cfg: dict | None = None, dry_run: bool = False) -> dict:
+    """Evaluasi & arahkan sticky client <= roam_thr_dbm ke AP terdekat TANPA scan RF / restart radio."""
+    cfg = cfg or load_rrm_cfg()
+    devs = load_devices()
+    if not devs:
+        return {"ok": True, "dry_run": dry_run, "planned": 0, "applied": 0, "kicked": 0, "rules": []}
+
+    seen: dict[str, dict[str, list[float]]] = {}
+    roam_cutoff = time.time() - 3600
+    for s in db_rf_samples(limit=100000):
+        if (s.get("ts") or 0) < roam_cutoff or s.get("rssi") is None or not s.get("mac"):
+            continue
+        dev_id = s.get("device_id")
+        if dev_id:
+            seen.setdefault(str(s["mac"]).upper(), {}).setdefault(dev_id, []).append(float(s["rssi"]))
+
+    def _read_clients(d: dict):
+        try:
+            with get_device_lock(d["host"]), MT(d) as mt:
+                wl = mt.resource("/interface/wireless").get()
+                masters_2g = [w["name"] for w in wl if not w.get("master-interface") and _band_of(w) == "2g"]
+                masters_5g = [w["name"] for w in wl if not w.get("master-interface") and _band_of(w) == "5g"]
+                set_2g = set(masters_2g) | {w["name"] for w in wl if w.get("master-interface") in masters_2g}
+                set_5g = set(masters_5g) | {w["name"] for w in wl if w.get("master-interface") in masters_5g}
+                regs = mt.resource("/interface/wireless/registration-table").get()
+            return d, set_2g, set_5g, regs
+        except Exception:
+            return d, set(), set(), None
+
+    current: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=min(20, len(devs))) as ex:
+        for d, set_2g, set_5g, regs in ex.map(_read_clients, devs):
+            if not regs:
+                continue
+            for c in regs:
+                mac = str(c.get("mac-address") or "").upper().strip()
+                if not mac:
+                    continue
+                iface = c.get("interface") or ""
+                live_rssi = _sig_dbm(c.get("signal-strength"))
+                current[mac] = {
+                    "device": d["id"],
+                    "interface": iface,
+                    "band": "2g" if iface in set_2g else ("5g" if iface in set_5g else "?"),
+                    "rssi": float(live_rssi) if live_rssi is not None else None,
+                }
+
+    indoor_ids = {d["id"] for d in devs if not _is_edge_ap_name(d.get("name") or "")}
+    roam_rules = rrm.plan_roam(
+        seen,
+        current,
+        thr_dbm=float(cfg.get("roam_thr_dbm", -75.0)),
+        alt_min_dbm=float(cfg.get("roam_alt_min_dbm", -67.0)),
+        margin_db=float(cfg.get("roam_margin_db", 7.0)),
+        extreme_weak_dbm=float(cfg.get("roam_extreme_dbm", -80.0)),
+        aps_with_neighbours=indoor_ids,
+    )
+
+    applied_results: list[dict] = []
+    if roam_rules and not dry_run:
+        applied_results = _apply_roam_rules(roam_rules, expire_min=int(cfg.get("roam_expire_min", 10)))
+
+    applied_cnt = sum(1 for r in applied_results if r.get("applied"))
+    kicked_cnt = sum(1 for r in applied_results if r.get("kicked"))
+    now_ts = time.time()
+    if not dry_run:
+        _AUTO_ROAM_STATE.update({
+            "last_run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "last_ts": now_ts,
+            "planned": len(roam_rules),
+            "applied": applied_cnt,
+            "kicked": kicked_cnt,
+            "last_error": None,
+        })
+        save_rrm_cfg({"last_roam_ts": now_ts})
+
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "planned": len(roam_rules),
+        "applied": applied_cnt,
+        "kicked": kicked_cnt,
+        "rules": applied_results if applied_results else roam_rules,
+    }
+
+
 def _rrm_auto_loop():
     while True:
         cfg = load_rrm_cfg()
@@ -7235,10 +7596,17 @@ def _rrm_auto_loop():
         except Exception:
             pass
         try:
+            roam_int = max(1, int(cfg.get("roam_interval_min", 3) or 3)) * 60
+            roam_due = (time.time() - float(cfg.get("last_roam_ts") or 0)) >= roam_int
+            if cfg.get("auto_roam_24h") and cfg.get("apply_roam") and roam_due:
+                _run_lightweight_roam_pass(cfg, dry_run=False)
+        except Exception as e:
+            _AUTO_ROAM_STATE["last_error"] = f"{type(e).__name__}: {e}"
+        try:
             _roam_expire()   # jaring pengaman: entry RRM-roam-* lewat masa berlaku dicabut
         except Exception:
             pass
-        time.sleep(60)
+        time.sleep(30)
 
 
 def _client_count() -> int:
@@ -8072,6 +8440,7 @@ class FleetWifiSyncReq(BaseModel):
     action: str = Field(..., description="rotate_password | create_ssid | rename_ssid")
     device_ids: list[str] = Field(default_factory=list)
     target_ssid: str
+    master_ssid: str | None = None   # opsional (create_ssid): hanya pasang Virtual AP pada radio master ber-SSID ini
     new_ssid: str | None = None
     password: str | None = None
     security_mode: str = "password"  # "password" | "open"
@@ -8101,21 +8470,32 @@ def api_fleet_wifi_ssids():
         try:
             with get_device_lock(d["host"]), MT(d) as mt:
                 wls = mt.resource("/interface/wireless").get()
+            master_band_by_name = {
+                w.get("name"): _band_of(w)
+                for w in wls
+                if not w.get("master-interface") or w.get("master-interface") == "none"
+            }
             found = []
             for w in wls:
                 ssid = (w.get("ssid") or "").strip()
                 if not ssid:
                     continue
+                m_iface = w.get("master-interface") or ""
+                is_master = (not m_iface) or (m_iface == "none")
+                band = _band_of(w) if is_master else (master_band_by_name.get(m_iface) or _band_of(w))
                 found.append({
                     "ssid": ssid,
-                    "band": _band_of(w) or "?",
+                    "band": band or "?",
                     "profile": w.get("security-profile") or "default",
                     "disabled": str(w.get("disabled") or "").lower() == "true",
+                    "is_master": is_master,
+                    "iface_name": w.get("name") or "",
                 })
             return d["id"], True, found
         except Exception:
             return d["id"], False, []
 
+    master_map: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=min(16, max(1, len(devs)))) as ex:
         for did, ok, items in ex.map(_scan_one, devs):
             if ok:
@@ -8129,16 +8509,32 @@ def api_fleet_wifi_ssids():
                     "bands": set(),
                     "profiles": set(),
                     "interfaces": 0,
+                    "master_device_ids": set(),
                 })
                 entry["device_ids"].add(did)
                 if it["band"] in ("2g", "5g"):
                     entry["bands"].add(it["band"])
                 entry["profiles"].add(it["profile"])
                 entry["interfaces"] += 1
+                if it["is_master"]:
+                    entry["master_device_ids"].add(did)
+                    m_entry = master_map.setdefault(it["ssid"], {
+                        "ssid": it["ssid"],
+                        "device_ids": set(),
+                        "bands": set(),
+                        "profiles": set(),
+                        "interfaces": 0,
+                    })
+                    m_entry["device_ids"].add(did)
+                    if it["band"] in ("2g", "5g"):
+                        m_entry["bands"].add(it["band"])
+                    m_entry["profiles"].add(it["profile"])
+                    m_entry["interfaces"] += 1
 
     ssids = []
     for entry in ssid_map.values():
         dev_list = sorted(entry["device_ids"])
+        m_devs = sorted(entry["master_device_ids"])
         ssids.append({
             "ssid": entry["ssid"],
             "ap_count": len(dev_list),
@@ -8146,14 +8542,31 @@ def api_fleet_wifi_ssids():
             "bands": sorted(entry["bands"]),
             "profiles": sorted(entry["profiles"]),
             "device_ids": dev_list,
+            "is_master": len(m_devs) > 0,
+            "master_ap_count": len(m_devs),
+            "master_device_ids": m_devs,
         })
     ssids.sort(key=lambda x: (-x["ap_count"], x["ssid"].lower()))
+
+    master_ssids = []
+    for entry in master_map.values():
+        dev_list = sorted(entry["device_ids"])
+        master_ssids.append({
+            "ssid": entry["ssid"],
+            "ap_count": len(dev_list),
+            "interfaces": entry["interfaces"],
+            "bands": sorted(entry["bands"]),
+            "profiles": sorted(entry["profiles"]),
+            "device_ids": dev_list,
+        })
+    master_ssids.sort(key=lambda x: (-x["ap_count"], x["ssid"].lower()))
     return {
         "ok": True,
         "scanned_ok": scanned_ok,
         "scanned_err": scanned_err,
         "total_devices": len(devs),
         "ssids": ssids,
+        "master_ssids": master_ssids,
     }
 
 
@@ -8273,14 +8686,27 @@ def _sync_wifi_on_device(dev: dict, req: FleetWifiSyncReq) -> dict:
                 }
 
             elif req.action == "create_ssid":
-                masters = [w for w in all_wl if not w.get("master-interface")]
+                masters = [
+                    w for w in all_wl
+                    if not w.get("master-interface") or w.get("master-interface") == "none"
+                ]
                 want_bands = set(req.bands or ["2g", "5g"])
-                target_masters = [w for w in masters if _band_of(w) in want_bands]
+                want_master_ssid = (req.master_ssid or "").strip()
+                target_masters = [
+                    w for w in masters
+                    if _band_of(w) in want_bands
+                    and (not want_master_ssid or (w.get("ssid") or "").strip() == want_master_ssid)
+                ]
                 if not target_masters:
+                    reason_msg = (
+                        f"Master SSID '{want_master_ssid}' tidak ditemukan di band {', '.join(sorted(want_bands))}"
+                        if want_master_ssid
+                        else f"Tidak ada radio master untuk band {', '.join(sorted(want_bands))}"
+                    )
                     return {
                         "device_id": did, "device_name": dname, "host": host,
                         "status": "skipped", "actions": [],
-                        "message": f"Tidak ada radio master untuk band {', '.join(sorted(want_bands))}",
+                        "message": reason_msg,
                     }
 
                 existing_names = {w.get("name") for w in all_wl}
@@ -8333,7 +8759,10 @@ def _sync_wifi_on_device(dev: dict, req: FleetWifiSyncReq) -> dict:
                                 pass
                     created += 1
                     vlan_info = f", VLAN {req.vlan_id}" if (req.vlan_mode == "use-tag" and req.vlan_id) else ""
-                    actions.append(f"buat {vap_name} di {m_name} ({m_band}) SSID '{target_ssid}'{vlan_info}")
+                    m_ssid_lbl = (m.get("ssid") or "").strip() or "-"
+                    actions.append(
+                        f"buat {vap_name} di {m_name} [Master: {m_ssid_lbl}] ({m_band}) SSID '{target_ssid}'{vlan_info}"
+                    )
 
                 if created == 0:
                     return {
@@ -8734,6 +9163,409 @@ def api_fleet_rf_distances_scan(req: FleetRfDistanceScanReq):
         "failed": sum(1 for r in results if not r["ok"]),
         "results": results,
     }
+
+
+# ---------------------------------------------------------------- Fleet Min-RSSI / Anti-Sticky Client Access-List
+MIN_RSSI_ALLOW_PREFIX = "NOC-min-rssi-allow"
+MIN_RSSI_REJECT_PREFIX = "NOC-min-rssi-reject"
+_EDGE_AP_KEYWORDS = ("PARKIR", "OUTDOOR", "MASJID", "TAMAN", "SATPAM", "SECURITY", "GARASI", "HALAMAN", "POS")
+
+
+def _is_edge_ap_name(name: str) -> bool:
+    upper = (name or "").upper()
+    return any(k in upper for k in _EDGE_AP_KEYWORDS)
+
+
+def _parse_min_rssi_acl(acls: list[dict]) -> dict:
+    allow_entry = None
+    reject_entry = None
+    for entry in acls or []:
+        cmt = str(entry.get("comment") or "")
+        if cmt.startswith(MIN_RSSI_ALLOW_PREFIX):
+            allow_entry = entry
+        elif cmt.startswith(MIN_RSSI_REJECT_PREFIX):
+            reject_entry = entry
+
+    thr = None
+    oor = None
+    iface = None
+    if allow_entry:
+        iface = allow_entry.get("interface") or "all"
+        oor = allow_entry.get("allow-signal-out-of-range") or "10s"
+        sr = str(allow_entry.get("signal-range") or "")
+        if ".." in sr:
+            try:
+                thr = int(sr.split("..", 1)[0])
+            except ValueError:
+                thr = None
+        if thr is None:
+            cmt = str(allow_entry.get("comment") or "")
+            if ":" in cmt:
+                try:
+                    thr = int(cmt.split(":", 1)[1])
+                except ValueError:
+                    thr = None
+
+    active = bool(
+        allow_entry
+        and reject_entry
+        and str(allow_entry.get("disabled", "false")).lower() != "true"
+        and str(reject_entry.get("disabled", "false")).lower() != "true"
+    )
+    return {
+        "active": active,
+        "partial": bool((allow_entry or reject_entry) and not active),
+        "threshold_dbm": thr,
+        "out_of_range": oor,
+        "interface": iface,
+        "total_acl_rules": len(acls or []),
+    }
+
+
+@app.get("/api/fleet/min-rssi")
+def api_fleet_min_rssi(threshold_dbm: int = Query(-78, ge=-90, le=-60)):
+    """Inspeksi status rule Access-List Min-RSSI & jumlah klien lemah di seluruh armada AP."""
+    devices = load_devices()
+
+    def _inspect(d: dict) -> dict:
+        did = d["id"]
+        name = d.get("name") or did
+        host = d.get("host") or ""
+        try:
+            with get_device_lock(host), MT(d) as mt:
+                wls = mt.resource("/interface/wireless").get()
+                if not wls:
+                    return {
+                        "device_id": did,
+                        "device_name": name,
+                        "host": host,
+                        "group": d.get("group") or "Default",
+                        "online": True,
+                        "supported": False,
+                        "suggested_edge": _is_edge_ap_name(name),
+                        "clients_count": 0,
+                        "weak_clients_count": 0,
+                        "worst_rssi_dbm": None,
+                        "min_rssi": _parse_min_rssi_acl([]),
+                        "error": "Tidak ada interface wireless legacy",
+                    }
+                acls = mt.resource("/interface/wireless/access-list").get()
+                regs = mt.resource("/interface/wireless/registration-table").get()
+            rssis = [_sig_dbm(c.get("signal-strength")) for c in regs]
+            rssis_valid = [r for r in rssis if r is not None]
+            weak_cnt = sum(1 for r in rssis_valid if r < threshold_dbm)
+            return {
+                "device_id": did,
+                "device_name": name,
+                "host": host,
+                "group": d.get("group") or "Default",
+                "online": True,
+                "supported": True,
+                "suggested_edge": _is_edge_ap_name(name),
+                "clients_count": len(regs),
+                "weak_clients_count": weak_cnt,
+                "worst_rssi_dbm": min(rssis_valid) if rssis_valid else None,
+                "min_rssi": _parse_min_rssi_acl(acls),
+                "error": None,
+            }
+        except Exception as e:
+            return {
+                "device_id": did,
+                "device_name": name,
+                "host": host,
+                "group": d.get("group") or "Default",
+                "online": False,
+                "supported": False,
+                "suggested_edge": _is_edge_ap_name(name),
+                "clients_count": 0,
+                "weak_clients_count": 0,
+                "worst_rssi_dbm": None,
+                "min_rssi": _parse_min_rssi_acl([]),
+                "error": f"{type(e).__name__}: {e}",
+            }
+
+    rows: list[dict] = []
+    if devices:
+        with ThreadPoolExecutor(max_workers=min(20, len(devices))) as pool:
+            rows = list(pool.map(_inspect, devices))
+
+    rows.sort(key=lambda r: (
+        0 if r["online"] else 1,
+        -r["weak_clients_count"],
+        0 if not r["min_rssi"]["active"] else 1,
+        r["device_name"].lower(),
+    ))
+
+    reachable = [r for r in rows if r["online"]]
+    configured = [r for r in reachable if r["min_rssi"]["active"]]
+    return {
+        "ok": True,
+        "threshold_dbm": threshold_dbm,
+        "summary": {
+            "total_aps": len(rows),
+            "reachable_aps": len(reachable),
+            "configured_aps": len(configured),
+            "unconfigured_aps": len(reachable) - len(configured),
+            "total_clients": sum(r["clients_count"] for r in reachable),
+            "total_weak_clients": sum(r["weak_clients_count"] for r in reachable),
+            "edge_aps_count": sum(1 for r in rows if r["suggested_edge"]),
+        },
+        "devices": rows,
+    }
+
+
+class FleetMinRssiApplyReq(BaseModel):
+    action: str = "apply"  # "apply" | "remove"
+    threshold_dbm: int = -78
+    out_of_range_sec: int = 10
+    interface: str = "all"
+    device_ids: list[str] | None = None
+    exclude_device_ids: list[str] | None = None
+    kick_existing: bool = True
+    dry_run: bool = False
+
+
+@app.post("/api/fleet/min-rssi/apply")
+def api_fleet_min_rssi_apply(req: FleetMinRssiApplyReq):
+    """Pasang atau cabut pasangan Access-List Min-RSSI (allow + reject) pada AP terpilih/armada."""
+    action = (req.action or "apply").strip().lower()
+    if action not in ("apply", "remove"):
+        raise HTTPException(400, "action harus 'apply' atau 'remove'")
+
+    thr = max(-90, min(-60, int(req.threshold_dbm)))
+    oor = max(3, min(60, int(req.out_of_range_sec)))
+    iface = (req.interface or "all").strip() or "all"
+
+    all_devs = load_devices()
+    exclude_set = set(req.exclude_device_ids or [])
+    if req.device_ids:
+        wanted = set(req.device_ids)
+        targets = [d for d in all_devs if d["id"] in wanted and d["id"] not in exclude_set]
+    else:
+        targets = [d for d in all_devs if d["id"] not in exclude_set]
+
+    if not targets:
+        raise HTTPException(400, "Tidak ada AP target yang dipilih")
+
+    def _apply_one(d: dict) -> dict:
+        did = d["id"]
+        name = d.get("name") or did
+        host = d.get("host") or ""
+        try:
+            with get_device_lock(host), MT(d) as mt:
+                wls = mt.resource("/interface/wireless").get()
+                if not wls:
+                    return {
+                        "device_id": did,
+                        "device_name": name,
+                        "host": host,
+                        "ok": True,
+                        "skipped": True,
+                        "kicked_clients": 0,
+                        "message": "Lewati (bukan wireless legacy)",
+                    }
+                acl = mt.resource("/interface/wireless/access-list")
+                existing = acl.get()
+                old_entries = [
+                    x for x in existing
+                    if str(x.get("comment") or "").startswith(MIN_RSSI_ALLOW_PREFIX)
+                    or str(x.get("comment") or "").startswith(MIN_RSSI_REJECT_PREFIX)
+                ]
+                regs = mt.resource("/interface/wireless/registration-table").get()
+                weak_entries = [
+                    c for c in regs
+                    if (_sig_dbm(c.get("signal-strength")) is not None
+                        and _sig_dbm(c.get("signal-strength")) < thr)
+                ]
+
+                if req.dry_run:
+                    if action == "remove":
+                        msg = (
+                            f"Akan mencabut {len(old_entries)} rule Min-RSSI"
+                            if old_entries
+                            else "Tidak ada rule Min-RSSI untuk dicabut"
+                        )
+                    else:
+                        msg = (
+                            f"Akan pasang allow {thr}..120 ({oor}s) + reject -120..{thr - 1} di {iface}"
+                            + (f" & kick {len(weak_entries)} klien lemah" if req.kick_existing and weak_entries else "")
+                        )
+                    return {
+                        "device_id": did,
+                        "device_name": name,
+                        "host": host,
+                        "ok": True,
+                        "skipped": False,
+                        "dry_run": True,
+                        "would_kick": len(weak_entries) if (action == "apply" and req.kick_existing) else 0,
+                        "kicked_clients": 0,
+                        "message": msg,
+                    }
+
+                # Bersihkan rule Min-RSSI lama terlebih dahulu agar idempoten & tidak duplikat.
+                removed_cnt = 0
+                for old in old_entries:
+                    acl.remove(id=old["id"])
+                    removed_cnt += 1
+
+                if action == "remove":
+                    return {
+                        "device_id": did,
+                        "device_name": name,
+                        "host": host,
+                        "ok": True,
+                        "skipped": False,
+                        "removed_rules": removed_cnt,
+                        "kicked_clients": 0,
+                        "message": f"{removed_cnt} rule Min-RSSI dicabut" if removed_cnt else "Sudah bersih",
+                    }
+
+                # Urutan WAJIB: Rule 1 (allow + out-of-range) di atas Rule 2 (reject), keduanya disabled=no.
+                acl.add(**{
+                    "interface": iface,
+                    "signal-range": f"{thr}..120",
+                    "allow-signal-out-of-range": f"{oor}s",
+                    "authentication": "yes",
+                    "forwarding": "yes",
+                    "disabled": "no",
+                    "comment": f"{MIN_RSSI_ALLOW_PREFIX}:{thr}",
+                })
+                acl.add(**{
+                    "interface": iface,
+                    "signal-range": f"-120..{thr - 1}",
+                    "authentication": "no",
+                    "forwarding": "no",
+                    "disabled": "no",
+                    "comment": f"{MIN_RSSI_REJECT_PREFIX}:{thr}",
+                })
+
+                kicked = 0
+                if req.kick_existing and weak_entries:
+                    reg_res = mt.resource("/interface/wireless/registration-table")
+                    for c in weak_entries:
+                        try:
+                            reg_res.remove(id=c["id"])
+                            kicked += 1
+                        except Exception:
+                            pass
+
+                return {
+                    "device_id": did,
+                    "device_name": name,
+                    "host": host,
+                    "ok": True,
+                    "skipped": False,
+                    "threshold_dbm": thr,
+                    "out_of_range_sec": oor,
+                    "kicked_clients": kicked,
+                    "message": (
+                        f"Aktif ({thr} dBm, {oor}s)"
+                        + (f" · {kicked} klien lemah di-kick" if kicked else "")
+                    ),
+                }
+        except Exception as e:
+            return {
+                "device_id": did,
+                "device_name": name,
+                "host": host,
+                "ok": False,
+                "skipped": False,
+                "kicked_clients": 0,
+                "message": f"{type(e).__name__}: {e}",
+            }
+
+    results: list[dict] = []
+    with ThreadPoolExecutor(max_workers=min(12, len(targets))) as pool:
+        results = list(pool.map(_apply_one, targets))
+
+    applied_cnt = sum(1 for r in results if r["ok"] and not r.get("skipped"))
+    skipped_cnt = sum(1 for r in results if r.get("skipped"))
+    failed_cnt = sum(1 for r in results if not r["ok"])
+    total_kicked = sum(int(r.get("kicked_clients") or 0) for r in results)
+    total_would_kick = sum(int(r.get("would_kick") or 0) for r in results)
+
+    return {
+        "ok": failed_cnt < len(results),
+        "action": action,
+        "dry_run": req.dry_run,
+        "threshold_dbm": thr,
+        "out_of_range_sec": oor,
+        "summary": {
+            "targeted": len(targets),
+            "applied": applied_cnt,
+            "skipped": skipped_cnt,
+            "failed": failed_cnt,
+            "kicked_clients": total_kicked,
+            "would_kick_clients": total_would_kick,
+        },
+        "results": results,
+    }
+
+
+class AutoRoamConfigReq(BaseModel):
+    auto_roam_24h: bool | None = None
+    roam_thr_dbm: float | None = None
+    roam_extreme_dbm: float | None = None
+    roam_interval_min: int | None = None
+    roam_expire_min: int | None = None
+
+
+class AutoRoamRunReq(BaseModel):
+    dry_run: bool = False
+
+
+@app.get("/api/fleet/auto-roam")
+def api_fleet_auto_roam_status():
+    cfg = load_rrm_cfg()
+    return {
+        "ok": True,
+        "config": {
+            "auto_roam_24h": bool(cfg.get("auto_roam_24h", False)),
+            "apply_roam": bool(cfg.get("apply_roam", True)),
+            "roam_thr_dbm": float(cfg.get("roam_thr_dbm", -75.0)),
+            "roam_extreme_dbm": float(cfg.get("roam_extreme_dbm", -80.0)),
+            "roam_alt_min_dbm": float(cfg.get("roam_alt_min_dbm", -67.0)),
+            "roam_margin_db": float(cfg.get("roam_margin_db", 7.0)),
+            "roam_interval_min": int(cfg.get("roam_interval_min", 3) or 3),
+            "roam_expire_min": int(cfg.get("roam_expire_min", 10) or 10),
+        },
+        "state": dict(_AUTO_ROAM_STATE),
+    }
+
+
+@app.post("/api/fleet/auto-roam/config")
+def api_fleet_auto_roam_config(req: AutoRoamConfigReq):
+    patch: dict = {}
+    if req.auto_roam_24h is not None:
+        patch["auto_roam_24h"] = bool(req.auto_roam_24h)
+        if req.auto_roam_24h:
+            patch["apply_roam"] = True
+    if req.roam_thr_dbm is not None:
+        patch["roam_thr_dbm"] = max(-88.0, min(-60.0, float(req.roam_thr_dbm)))
+    if req.roam_extreme_dbm is not None:
+        patch["roam_extreme_dbm"] = max(-90.0, min(-65.0, float(req.roam_extreme_dbm)))
+    if req.roam_interval_min is not None:
+        patch["roam_interval_min"] = max(1, min(60, int(req.roam_interval_min)))
+    if req.roam_expire_min is not None:
+        patch["roam_expire_min"] = max(2, min(60, int(req.roam_expire_min)))
+    cfg = save_rrm_cfg(patch)
+    return {
+        "ok": True,
+        "config": {
+            "auto_roam_24h": bool(cfg.get("auto_roam_24h", False)),
+            "apply_roam": bool(cfg.get("apply_roam", True)),
+            "roam_thr_dbm": float(cfg.get("roam_thr_dbm", -75.0)),
+            "roam_extreme_dbm": float(cfg.get("roam_extreme_dbm", -80.0)),
+            "roam_interval_min": int(cfg.get("roam_interval_min", 3) or 3),
+            "roam_expire_min": int(cfg.get("roam_expire_min", 10) or 10),
+        },
+    }
+
+
+@app.post("/api/fleet/auto-roam/run")
+def api_fleet_auto_roam_run(req: AutoRoamRunReq):
+    cfg = load_rrm_cfg()
+    return _run_lightweight_roam_pass(cfg, dry_run=req.dry_run)
 
 
 if __name__ == "__main__":

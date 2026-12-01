@@ -23,6 +23,13 @@ import {
 import { ClientPresence, LocatorStats } from '../../types';
 import { api } from '../../api/client';
 import { ClientTrailDrawer } from './ClientTrailDrawer';
+import { AlertModal } from '../AlertModal';
+import {
+  classifySsidGroup,
+  SsidGroupFilter,
+  ssidGroupBadgeClass,
+  ssidGroupLabel,
+} from '../../utils/ssidGroup';
 
 interface ClientLocatorViewProps {
   onSelectFloorMap?: (floorId: string, deviceId: string) => void;
@@ -39,6 +46,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('online');
   const [bandFilter, setBandFilter] = useState<'all' | '2.4 GHz' | '5 GHz'>('all');
+  const [ssidGroupFilter, setSsidGroupFilter] = useState<SsidGroupFilter>('all');
   const [roamedOnly, setRoamedOnly] = useState(false);
   const [weakSignalOnly, setWeakSignalOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'last_seen' | 'signal' | 'roams' | 'name'>('last_seen');
@@ -72,6 +80,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
         query: searchQuery.trim(),
         status: statusFilter,
         band: bandFilter,
+        ssid_group: ssidGroupFilter,
         roamed_only: roamedOnly,
         weak_signal: weakSignalOnly,
         sort: sortBy,
@@ -84,7 +93,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, statusFilter, bandFilter, roamedOnly, weakSignalOnly, sortBy]);
+  }, [searchQuery, statusFilter, bandFilter, ssidGroupFilter, roamedOnly, weakSignalOnly, sortBy]);
 
   // Initial load
   useEffect(() => {
@@ -101,6 +110,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
         query: searchQuery.trim(),
         status: statusFilter,
         band: bandFilter,
+        ssid_group: ssidGroupFilter,
         roamed_only: roamedOnly,
         weak_signal: weakSignalOnly,
         sort: sortBy,
@@ -111,7 +121,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
       }).catch(() => {});
     }, 15000);
     return () => clearInterval(interval);
-  }, [loadStats, searchQuery, statusFilter, bandFilter, roamedOnly, weakSignalOnly, sortBy]);
+  }, [loadStats, searchQuery, statusFilter, bandFilter, ssidGroupFilter, roamedOnly, weakSignalOnly, sortBy]);
 
   // Manual Trigger Fleet Scan Now
   const handleScanNow = async () => {
@@ -137,6 +147,8 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
   };
 
   // Save Alias
+  const [aliasError, setAliasError] = useState<string | null>(null);
+
   const handleSaveAlias = async () => {
     if (!editingClient) return;
     setIsSavingAlias(true);
@@ -151,8 +163,8 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
       });
       setEditingClient(null);
       loadClients();
-    } catch (err) {
-      alert('Gagal menyimpan label klien: ' + err);
+    } catch (err: any) {
+      setAliasError(err?.message || String(err));
     } finally {
       setIsSavingAlias(false);
     }
@@ -346,7 +358,58 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
 
         {/* Filter Pills */}
         <div className="flex items-center gap-2 pt-1 border-t border-slate-100 flex-wrap text-xs">
-          <span className="text-[11px] text-slate-400 font-medium">Filter Cepat:</span>
+          <span className="text-[11px] text-slate-400 font-medium">SSID:</span>
+
+          <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 font-mono text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSsidGroupFilter('all')}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                ssidGroupFilter === 'all'
+                  ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Semua ({stats?.online_now ?? totalCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSsidGroupFilter('rsu')}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                ssidGroupFilter === 'rsu'
+                  ? 'bg-blue-600 text-white font-bold shadow-2xs'
+                  : 'text-blue-700 hover:bg-blue-50'
+              }`}
+            >
+              RSU ({stats?.ssid_group_counts?.rsu ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSsidGroupFilter('free_rsu')}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                ssidGroupFilter === 'free_rsu'
+                  ? 'bg-emerald-600 text-white font-bold shadow-2xs'
+                  : 'text-emerald-700 hover:bg-emerald-50'
+              }`}
+            >
+              Free RSU ({stats?.ssid_group_counts?.free_rsu ?? 0})
+            </button>
+            {(stats?.ssid_group_counts?.other ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setSsidGroupFilter('other')}
+                className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  ssidGroupFilter === 'other'
+                    ? 'bg-slate-700 text-white font-bold shadow-2xs'
+                    : 'text-slate-600 hover:bg-slate-200/70'
+                }`}
+              >
+                Lainnya ({stats?.ssid_group_counts?.other ?? 0})
+              </button>
+            )}
+          </div>
+
+          <span className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:inline-block" />
 
           <button
             onClick={() => setRoamedOnly(!roamedOnly)}
@@ -475,8 +538,21 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
                         )}
                       </td>
 
-                      {/* Band & Link Rate */}
+                      {/* SSID, Band & Link Rate */}
                       <td className="py-3 px-4 font-mono text-[11px]">
+                        {(() => {
+                          const grp = classifySsidGroup(c.ssid, c.interface);
+                          return (
+                            <div className="mb-1">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-bold ${ssidGroupBadgeClass(grp)}`}
+                                title={c.ssid || ssidGroupLabel(grp)}
+                              >
+                                {c.ssid || ssidGroupLabel(grp)}
+                              </span>
+                            </div>
+                          );
+                        })()}
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`px-1.5 py-0.2 rounded font-semibold ${
@@ -596,8 +672,8 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
 
       {/* Edit Alias Modal */}
       {editingClient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full border border-slate-200 p-5 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4">
+          <div className="glass-modal rounded-2xl max-w-md w-full p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-2">
                 <Tag className="w-4 h-4 text-blue-600" />
@@ -692,6 +768,14 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
           </div>
         </div>
       )}
+
+      <AlertModal
+        isOpen={!!aliasError}
+        title="Gagal Menyimpan Label Klien"
+        message={aliasError || undefined}
+        type="error"
+        onClose={() => setAliasError(null)}
+      />
     </div>
   );
 };

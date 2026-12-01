@@ -81,13 +81,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 glass-backdrop animate-fade-in">
       <div
-        className="w-full max-w-2xl bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
+        className="w-full max-w-2xl glass-modal rounded-2xl overflow-hidden flex flex-col max-h-[75vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input Bar */}
-        <div className="flex items-center px-5 py-4 border-b border-slate-200 bg-slate-50 gap-3">
+        <div className="flex items-center px-5 py-4 glass-modal-header gap-3">
           <Search className="w-5 h-5 text-blue-600 shrink-0" />
           <input
             ref={inputRef}

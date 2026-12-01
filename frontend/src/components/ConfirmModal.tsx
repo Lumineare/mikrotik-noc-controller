@@ -56,9 +56,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   const isDanger = type === 'danger' || isLogout;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center p-4 glass-backdrop animate-in fade-in duration-150">
       <div
-        className="relative w-full max-w-md bg-white border border-slate-200/90 rounded-2xl shadow-2xl shadow-slate-900/10 overflow-hidden animate-in zoom-in-95 duration-200"
+        className="relative w-full max-w-md glass-modal rounded-2xl overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Accent Strip */}

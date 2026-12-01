@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Device, FleetDevice, DashboardData, DeviceCreate, AuthUser } from './types';
 import { api } from './api/client';
 import { Header } from './components/Header';
+import { Sidebar } from './components/Sidebar';
 import { FleetView } from './components/FleetView';
 import { DeviceWorkspace } from './components/DeviceWorkspace';
 import { CommandPalette } from './components/CommandPalette';
@@ -14,7 +15,11 @@ import { ActionProgressModal, useActionProgress } from './components/ActionProgr
 import { FloorMapView } from './components/map/FloorMapView';
 import { ClientLocatorView } from './components/locator/ClientLocatorView';
 import { TelegramSettingsModal } from './components/TelegramSettingsModal';
-import { Activity, AlertTriangle, RefreshCw } from 'lucide-react';
+import { OptimizeWizard } from './components/tabs/OptimizeWizard';
+import { FleetWifiSyncModal } from './components/FleetWifiSyncModal';
+import { FleetRfDistanceModal } from './components/FleetRfDistanceModal';
+import { FleetMinRssiModal } from './components/FleetMinRssiModal';
+import { Activity, RefreshCw, X } from 'lucide-react';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -30,6 +35,16 @@ export default function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [testingDeviceId, setTestingDeviceId] = useState<string | null>(null);
 
+  // Sidebar state
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('rsam_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
   // Modals state
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isTelegramModalOpen, setIsTelegramModalOpen] = useState(false);
@@ -37,6 +52,11 @@ export default function App() {
   const [editDevice, setEditDevice] = useState<Device | null>(null);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
+  const [isOptimizeModalOpen, setIsOptimizeModalOpen] = useState(false);
+  const [isWifiSyncModalOpen, setIsWifiSyncModalOpen] = useState(false);
+  const [isMinRssiModalOpen, setIsMinRssiModalOpen] = useState(false);
+  const [isRfDistanceModalOpen, setIsRfDistanceModalOpen] = useState(false);
+  const [featureSelectedIds, setFeatureSelectedIds] = useState<string[] | undefined>(undefined);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
     isOpen: boolean;
@@ -329,6 +349,42 @@ export default function App() {
     setIsBatchModalOpen(true);
   };
 
+  const handleOpenOptimizeModal = (selectedIds?: string[]) => {
+    setFeatureSelectedIds(selectedIds && selectedIds.length > 0 ? selectedIds : undefined);
+    setIsOptimizeModalOpen(true);
+  };
+
+  const handleOpenWifiSyncModal = (selectedIds?: string[]) => {
+    setFeatureSelectedIds(selectedIds && selectedIds.length > 0 ? selectedIds : undefined);
+    setIsWifiSyncModalOpen(true);
+  };
+
+  const handleOpenMinRssiModal = (selectedIds?: string[]) => {
+    setFeatureSelectedIds(selectedIds && selectedIds.length > 0 ? selectedIds : undefined);
+    setIsMinRssiModalOpen(true);
+  };
+
+  const handleToggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('rsam_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!isOptimizeModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOptimizeModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOptimizeModalOpen]);
+
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
     try {
@@ -374,70 +430,96 @@ export default function App() {
     );
   }
 
+  const activeFleet = fleet.length > 0 ? fleet : (devices as FleetDevice[]);
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans selection:bg-blue-100 selection:text-blue-800">
-      {/* Top Header */}
-      <Header
-        devices={devices}
-        activeDeviceId={activeDeviceId}
-        onSelectDevice={handleSelectDevice}
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex font-sans selection:bg-blue-100 selection:text-blue-800">
+      {/* Left Navigation & Feature Sidebar */}
+      <Sidebar
         activeView={activeView}
         onChangeView={setActiveView}
+        devices={devices}
+        activeDeviceId={activeDeviceId}
         fleetSummary={fleetSummary}
-        pollingInterval={pollingInterval}
-        onChangePolling={setPollingInterval}
-        onOpenAddModal={handleOpenAddModal}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebar}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onOpenOptimizeModal={() => handleOpenOptimizeModal()}
+        onOpenWifiSyncModal={() => handleOpenWifiSyncModal()}
+        onOpenMinRssiModal={() => handleOpenMinRssiModal()}
+        onOpenRfDistanceModal={() => setIsRfDistanceModalOpen(true)}
         onOpenBatchModal={() => handleOpenBatchModal()}
-        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         onOpenTelegramModal={() => setIsTelegramModalOpen(true)}
-        isRefreshing={isRefreshing}
-        onManualRefresh={handleManualRefresh}
+        onOpenAddModal={handleOpenAddModal}
         user={authUser}
         onLogout={handleLogout}
       />
 
-      {/* Main Workspace Body */}
-      <main className={`flex-1 w-full mx-auto ${activeView === 'map' ? 'p-0' : 'max-w-[1720px] p-4 sm:p-5'}`}>
-        {activeView === 'fleet' ? (
-          <FleetView
-            fleet={fleet.length > 0 ? fleet : (devices as FleetDevice[])}
-            onSelectDevice={handleSelectDevice}
-            onEditDevice={handleEditDevice}
-            onDeleteDevice={handleDeleteDevice}
-            onOpenBatchModal={handleOpenBatchModal}
-            onRefreshFleet={loadFleet}
-            isRefreshing={isRefreshing}
-            onTestConnection={handleTestConnection}
-            testingDeviceId={testingDeviceId}
-          />
-        ) : activeView === 'map' ? (
-          <FloorMapView
-            onSelectDevice={(id) => {
-              handleSelectDevice(id);
-            }}
-          />
-        ) : activeView === 'locator' ? (
-          <ClientLocatorView
-            onSelectFloorMap={(floorId, deviceId) => {
-              setActiveView('map');
-            }}
-          />
-        ) : dashboardData ? (
-          <DeviceWorkspace
-            data={dashboardData}
-            onBackToFleet={() => setActiveView('fleet')}
-            onRefresh={() => loadDashboard()}
-            isRefreshing={isRefreshing}
-          />
-        ) : (
-          <div className="py-24 text-center space-y-3 font-mono">
-            <RefreshCw className="w-8 h-8 mx-auto text-blue-600 animate-spin" />
-            <div className="text-sm text-slate-500 font-medium">
-              Menghubungkan socket RouterOS API port 8728 ke perangkat...
+      {/* Right Content Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Slim Contextual Top Bar */}
+        <Header
+          devices={devices}
+          activeDeviceId={activeDeviceId}
+          onSelectDevice={handleSelectDevice}
+          activeView={activeView}
+          onChangeView={setActiveView}
+          fleetSummary={fleetSummary}
+          pollingInterval={pollingInterval}
+          onChangePolling={setPollingInterval}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          isRefreshing={isRefreshing}
+          onManualRefresh={handleManualRefresh}
+        />
+
+        {/* Main Workspace Body */}
+        <main className={`flex-1 w-full mx-auto ${activeView === 'map' ? 'p-0' : 'max-w-[1720px] p-4 sm:p-5'}`}>
+          {activeView === 'fleet' ? (
+            <FleetView
+              fleet={activeFleet}
+              onSelectDevice={handleSelectDevice}
+              onEditDevice={handleEditDevice}
+              onDeleteDevice={handleDeleteDevice}
+              onOpenBatchModal={handleOpenBatchModal}
+              onOpenOptimizeModal={handleOpenOptimizeModal}
+              onOpenWifiSyncModal={handleOpenWifiSyncModal}
+              onOpenMinRssiModal={handleOpenMinRssiModal}
+              onRefreshFleet={loadFleet}
+              isRefreshing={isRefreshing}
+              onTestConnection={handleTestConnection}
+              testingDeviceId={testingDeviceId}
+            />
+          ) : activeView === 'map' ? (
+            <FloorMapView
+              onSelectDevice={(id) => {
+                handleSelectDevice(id);
+              }}
+            />
+          ) : activeView === 'locator' ? (
+            <ClientLocatorView
+              onSelectFloorMap={(floorId, deviceId) => {
+                setActiveView('map');
+              }}
+            />
+          ) : dashboardData ? (
+            <DeviceWorkspace
+              data={dashboardData}
+              onBackToFleet={() => setActiveView('fleet')}
+              onRefresh={() => loadDashboard()}
+              isRefreshing={isRefreshing}
+            />
+          ) : (
+            <div className="py-24 text-center space-y-3 font-mono">
+              <RefreshCw className="w-8 h-8 mx-auto text-blue-600 animate-spin" />
+              <div className="text-sm text-slate-500 font-medium">
+                Menghubungkan socket RouterOS API port 8728 ke perangkat...
+              </div>
             </div>
-          </div>
-        )}
-      </main>
+          )}
+        </main>
+      </div>
 
       {/* Modals */}
       <CommandPalette
@@ -464,6 +546,65 @@ export default function App() {
       <TelegramSettingsModal
         isOpen={isTelegramModalOpen}
         onClose={() => setIsTelegramModalOpen(false)}
+      />
+
+      {/* AI Optimize Fleet Modal */}
+      {isOptimizeModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-backdrop"
+          onClick={() => setIsOptimizeModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-3xl max-h-[88vh] overflow-y-auto glass-modal rounded-2xl"
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 glass-modal-header">
+              <span className="text-xs font-bold font-mono text-slate-800">
+                AI Optimize Armada (OmniRoute)
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsOptimizeModalOpen(false)}
+                aria-label="Tutup AI Optimize"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4">
+              <OptimizeWizard
+                fleet
+                fleetDevices={activeFleet}
+                initialSelectedIds={featureSelectedIds}
+                onApplied={loadFleet}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fleet Wi-Fi Sync Modal */}
+      <FleetWifiSyncModal
+        isOpen={isWifiSyncModalOpen}
+        onClose={() => setIsWifiSyncModalOpen(false)}
+        fleet={activeFleet}
+        initialSelectedIds={featureSelectedIds}
+      />
+
+      {/* Fleet RF Neighbor & Distance Modal */}
+      <FleetRfDistanceModal
+        isOpen={isRfDistanceModalOpen}
+        onClose={() => setIsRfDistanceModalOpen(false)}
+        fleet={activeFleet}
+      />
+
+      {/* Fleet Min-RSSI / Anti-Sticky Client Modal */}
+      <FleetMinRssiModal
+        isOpen={isMinRssiModalOpen}
+        onClose={() => setIsMinRssiModalOpen(false)}
+        initialSelectedIds={featureSelectedIds}
       />
 
       {/* Logout Confirmation Modal */}

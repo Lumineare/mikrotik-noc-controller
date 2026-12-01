@@ -20,14 +20,11 @@ import {
   Edit2,
   Trash2,
   Users,
-  Ruler,
+  SignalLow,
 } from 'lucide-react';
 import { FleetDevice, Device } from '../types';
 import { DeviceCard } from './DeviceCard';
 import { WifiDiagnostics } from './WifiDiagnostics';
-import { OptimizeWizard } from './tabs/OptimizeWizard';
-import { FleetWifiSyncModal } from './FleetWifiSyncModal';
-import { FleetRfDistanceModal } from './FleetRfDistanceModal';
 
 interface FleetViewProps {
   fleet: FleetDevice[];
@@ -35,6 +32,9 @@ interface FleetViewProps {
   onEditDevice: (device: Device) => void;
   onDeleteDevice: (id: string, name: string) => void;
   onOpenBatchModal: (selectedIds?: string[]) => void;
+  onOpenOptimizeModal: (selectedIds?: string[]) => void;
+  onOpenWifiSyncModal: (selectedIds?: string[]) => void;
+  onOpenMinRssiModal: (selectedIds?: string[]) => void;
   onRefreshFleet: () => void;
   isRefreshing?: boolean;
   onTestConnection: (device: Device | FleetDevice) => Promise<void>;
@@ -47,6 +47,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onEditDevice,
   onDeleteDevice,
   onOpenBatchModal,
+  onOpenOptimizeModal,
+  onOpenWifiSyncModal,
+  onOpenMinRssiModal,
   onRefreshFleet,
   isRefreshing,
   onTestConnection,
@@ -56,9 +59,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ONLINE' | 'WARNING' | 'ZERO_CLIENTS' | 'OFFLINE'>('ALL');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [showOptimizeModal, setShowOptimizeModal] = useState(false);
-  const [showWifiSyncModal, setShowWifiSyncModal] = useState(false);
-  const [showRfDistanceModal, setShowRfDistanceModal] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>(() => {
     try {
       return localStorage.getItem('rsam_fleet_view_mode') === 'table' ? 'table' : 'grid';
@@ -75,15 +75,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
       /* ignore */
     }
   }, [viewMode]);
-
-  useEffect(() => {
-    if (!showOptimizeModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowOptimizeModal(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [showOptimizeModal]);
 
   // Extract distinct groups with counts
   const groups = useMemo(() => {
@@ -356,38 +347,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
             </button>
           </div>
 
-          {/* Action buttons */}
+          {/* Directory controls */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setShowOptimizeModal(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-xs font-mono font-semibold transition-colors"
-              title="Buka AI Optimize (OmniRoute) untuk seluruh AP"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>AI Optimize</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowWifiSyncModal(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-mono font-semibold transition-colors"
-              title="Sinkronisasi SSID & Ganti Password Wi-Fi Massal"
-            >
-              <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Wi-Fi Sync</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowRfDistanceModal(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-md text-xs font-mono font-semibold transition-colors"
-              title="Estimasi Jarak & Daftar Tetangga RF Antar-AP"
-            >
-              <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Jarak AP</span>
-            </button>
-
             <button
               type="button"
               onClick={onRefreshFleet}
@@ -689,8 +650,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowOptimizeModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-md text-xs transition-colors"
+            onClick={() => onOpenOptimizeModal(Array.from(selectedIds))}
+            className="flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-md text-xs transition-colors cursor-pointer"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
             <span>AI Optimize ({selectedIds.size})</span>
@@ -698,19 +659,28 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowWifiSyncModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md text-xs transition-colors"
+            onClick={() => onOpenWifiSyncModal(Array.from(selectedIds))}
+            className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md text-xs transition-colors cursor-pointer"
           >
             <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Sync Wi-Fi ({selectedIds.size})</span>
           </button>
 
           <button
+            type="button"
+            onClick={() => onOpenMinRssiModal(Array.from(selectedIds))}
+            className="flex items-center gap-1.5 px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-md text-xs transition-colors cursor-pointer"
+          >
+            <SignalLow className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Min-RSSI ({selectedIds.size})</span>
+          </button>
+
+          <button
             onClick={() => onOpenBatchModal(Array.from(selectedIds))}
-            className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs transition-all shadow-sm shadow-blue-500/20 cursor-pointer"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-md text-xs transition-colors cursor-pointer"
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>Jalankan Batch Script ({selectedIds.size})</span>
+            <span>Batch Script ({selectedIds.size})</span>
           </button>
 
           <button
@@ -721,56 +691,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </button>
         </div>
       )}
-      {/* AI Optimize Fleet Modal */}
-      {showOptimizeModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
-          onClick={() => setShowOptimizeModal(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-3xl max-h-[88vh] overflow-y-auto bg-white rounded-2xl border border-slate-200 shadow-2xl"
-          >
-            <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-slate-50 border-b border-slate-200">
-              <span className="text-xs font-bold font-mono text-slate-800">
-                AI Optimize Armada (OmniRoute)
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowOptimizeModal(false)}
-                aria-label="Tutup AI Optimize"
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4">
-              <OptimizeWizard
-                fleet
-                fleetDevices={fleet}
-                initialSelectedIds={selectedIds.size > 0 ? Array.from(selectedIds) : undefined}
-                onApplied={onRefreshFleet}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-      {/* Fleet Wi-Fi Sync Modal */}
-      <FleetWifiSyncModal
-        isOpen={showWifiSyncModal}
-        onClose={() => setShowWifiSyncModal(false)}
-        fleet={fleet}
-        initialSelectedIds={selectedIds.size > 0 ? Array.from(selectedIds) : undefined}
-      />
-
-      {/* Fleet RF Neighbor & Distance Modal */}
-      <FleetRfDistanceModal
-        isOpen={showRfDistanceModal}
-        onClose={() => setShowRfDistanceModal(false)}
-        fleet={fleet}
-      />
     </div>
   );
 };

@@ -159,7 +159,7 @@ export const FleetRfDistanceModal: React.FC<FleetRfDistanceModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-backdrop"
       onClick={() => actionProgress.status === 'idle' && onClose()}
     >
       <div
@@ -167,10 +167,10 @@ export const FleetRfDistanceModal: React.FC<FleetRfDistanceModalProps> = ({
         aria-modal="true"
         aria-label="Estimasi Jarak & Tetangga RF Antar-AP"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-6xl max-h-[90vh] bg-white border border-slate-200 rounded-lg shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-6xl max-h-[90vh] glass-modal rounded-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-3 glass-modal-header flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-md bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
               <Ruler className="w-4 h-4" aria-hidden="true" />

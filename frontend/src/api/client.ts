@@ -715,6 +715,8 @@ export const api = {
     query?: string;
     status?: string;
     band?: string;
+    ssid_group?: string;
+    ssid?: string;
     ap_id?: string;
     roamed_only?: boolean;
     weak_signal?: boolean;
@@ -726,6 +728,8 @@ export const api = {
     if (params?.query) q.append('query', params.query);
     if (params?.status) q.append('status', params.status);
     if (params?.band) q.append('band', params.band);
+    if (params?.ssid_group && params.ssid_group !== 'all') q.append('ssid_group', params.ssid_group);
+    if (params?.ssid) q.append('ssid', params.ssid);
     if (params?.ap_id) q.append('ap_id', params.ap_id);
     if (params?.roamed_only) q.append('roamed_only', 'true');
     if (params?.weak_signal) q.append('weak_signal', 'true');
@@ -774,6 +778,17 @@ export const api = {
       bands: string[];
       profiles: string[];
       device_ids: string[];
+      is_master?: boolean;
+      master_ap_count?: number;
+      master_device_ids?: string[];
+    }[];
+    master_ssids?: {
+      ssid: string;
+      ap_count: number;
+      interfaces: number;
+      bands: string[];
+      profiles: string[];
+      device_ids: string[];
     }[];
   }> {
     const res = await fetch(`${BASE_URL}/api/fleet/wifi/ssids`, {
@@ -786,6 +801,7 @@ export const api = {
     action: 'rotate_password' | 'create_ssid' | 'rename_ssid';
     device_ids: string[];
     target_ssid: string;
+    master_ssid?: string;
     new_ssid?: string;
     password?: string;
     security_mode?: 'password' | 'open';
@@ -923,6 +939,148 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async getFleetMinRssi(thresholdDbm = -78): Promise<{
+    ok: boolean;
+    threshold_dbm: number;
+    summary: {
+      total_aps: number;
+      reachable_aps: number;
+      configured_aps: number;
+      unconfigured_aps: number;
+      total_clients: number;
+      total_weak_clients: number;
+      edge_aps_count: number;
+    };
+    devices: {
+      device_id: string;
+      device_name: string;
+      host: string;
+      group: string;
+      online: boolean;
+      supported: boolean;
+      suggested_edge: boolean;
+      clients_count: number;
+      weak_clients_count: number;
+      worst_rssi_dbm: number | null;
+      min_rssi: {
+        active: boolean;
+        partial: boolean;
+        threshold_dbm: number | null;
+        out_of_range: string | null;
+        interface: string | null;
+        total_acl_rules: number;
+      };
+      error: string | null;
+    }[];
+  }> {
+    const res = await fetch(
+      `${BASE_URL}/api/fleet/min-rssi?threshold_dbm=${encodeURIComponent(String(thresholdDbm))}`,
+      { headers: { ...getAuthHeaders() } }
+    );
+    return handleResponse(res);
+  },
+
+  async applyFleetMinRssi(payload: {
+    action: 'apply' | 'remove';
+    threshold_dbm?: number;
+    out_of_range_sec?: number;
+    interface?: string;
+    device_ids?: string[];
+    exclude_device_ids?: string[];
+    kick_existing?: boolean;
+    dry_run?: boolean;
+  }): Promise<{
+    ok: boolean;
+    action: string;
+    dry_run: boolean;
+    threshold_dbm: number;
+    out_of_range_sec: number;
+    summary: {
+      targeted: number;
+      applied: number;
+      skipped: number;
+      failed: number;
+      kicked_clients: number;
+      would_kick_clients: number;
+    };
+    results: {
+      device_id: string;
+      device_name: string;
+      host: string;
+      ok: boolean;
+      skipped?: boolean;
+      dry_run?: boolean;
+      kicked_clients: number;
+      would_kick?: number;
+      message: string;
+    }[];
+  }> {
+    const res = await fetch(`${BASE_URL}/api/fleet/min-rssi/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async getFleetAutoRoam(): Promise<{
+    ok: boolean;
+    config: {
+      auto_roam_24h: boolean;
+      apply_roam: boolean;
+      roam_thr_dbm: number;
+      roam_extreme_dbm: number;
+      roam_alt_min_dbm: number;
+      roam_margin_db: number;
+      roam_interval_min: number;
+      roam_expire_min: number;
+    };
+    state: {
+      last_run_at: string | null;
+      last_ts: number;
+      planned: number;
+      kicked: number;
+      applied: number;
+      last_error: string | null;
+    };
+  }> {
+    const res = await fetch(`${BASE_URL}/api/fleet/auto-roam`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  async saveFleetAutoRoamConfig(payload: {
+    auto_roam_24h?: boolean;
+    roam_thr_dbm?: number;
+    roam_extreme_dbm?: number;
+    roam_interval_min?: number;
+    roam_expire_min?: number;
+  }): Promise<{ ok: boolean; config: any }> {
+    const res = await fetch(`${BASE_URL}/api/fleet/auto-roam/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async runFleetAutoRoam(dry_run = false): Promise<{
+    ok: boolean;
+    dry_run: boolean;
+    planned: number;
+    applied: number;
+    kicked: number;
+    rules: any[];
+  }> {
+    const res = await fetch(`${BASE_URL}/api/fleet/auto-roam/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ dry_run }),
     });
     return handleResponse(res);
   },

@@ -114,7 +114,7 @@ export const ActionProgressModal: React.FC<ActionProgressModalProps> = ({ state,
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs animate-fade-in"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-4 glass-backdrop animate-fade-in"
       role="dialog"
       aria-modal="true"
       aria-busy={isLoading}
@@ -125,7 +125,7 @@ export const ActionProgressModal: React.FC<ActionProgressModalProps> = ({ state,
       }}
     >
       <div
-        className="relative w-full max-w-md bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden"
+        className="relative w-full max-w-md glass-modal rounded-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Accent Strip */}

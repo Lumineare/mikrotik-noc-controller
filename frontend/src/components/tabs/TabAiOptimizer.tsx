@@ -151,16 +151,8 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
     }
   };
 
-  const handleAutoPush = async (dryRun: boolean) => {
+  const executeAutoPush = async (dryRun: boolean) => {
     if (!deviceId || autoPushing) return;
-    if (
-      !dryRun &&
-      !window.confirm(
-        'Push SEMUA rekomendasi aman ke router SEKARANG?\n\nPerubahan langsung ke perangkat live (lebar pita radio, firewall FastTrack, DNS). Ada rollback otomatis bila gagal.'
-      )
-    ) {
-      return;
-    }
     setAutoPushing(true);
     setAutoResult(null);
     try {
@@ -182,6 +174,17 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
     } finally {
       setAutoPushing(false);
     }
+  };
+
+  const [confirmAutoPushOpen, setConfirmAutoPushOpen] = useState(false);
+
+  const handleAutoPush = async (dryRun: boolean) => {
+    if (!deviceId || autoPushing) return;
+    if (!dryRun) {
+      setConfirmAutoPushOpen(true);
+      return;
+    }
+    await executeAutoPush(true);
   };
 
   const handleAutoRollback = async () => {
@@ -663,8 +666,8 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
             {showModelMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
-                <div className="absolute right-0 top-8 z-50 w-80 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-                  <div className="px-3 py-2 border-b border-slate-100 bg-slate-50">
+                <div className="absolute right-0 top-8 z-50 w-80 glass-modal rounded-2xl overflow-hidden">
+                  <div className="px-3 py-2 glass-modal-header">
                     <p className="text-[11px] font-bold text-slate-900">Pilih Model AI</p>
                     <p className="text-[10px] text-slate-500">Berlaku untuk konsultasi NOC di perangkat ini</p>
                   </div>
@@ -829,6 +832,20 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
         type="info"
         onConfirm={() => confirmRec && executeApplyAction(confirmRec)}
         onCancel={() => setConfirmRec(null)}
+      />
+
+      <ConfirmModal
+        isOpen={confirmAutoPushOpen}
+        title="Push Semua Rekomendasi Aman?"
+        message="Perubahan akan langsung dikirim ke perangkat live (lebar pita radio, firewall FastTrack, DNS) dengan rollback otomatis bila gagal."
+        confirmText="Ya, Push Sekarang"
+        cancelText="Batal"
+        type="warning"
+        onConfirm={() => {
+          setConfirmAutoPushOpen(false);
+          executeAutoPush(false);
+        }}
+        onCancel={() => setConfirmAutoPushOpen(false)}
       />
     </div>
   );

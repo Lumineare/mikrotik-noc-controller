@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { FleetDevice, OptimizeJob } from '../../types';
+import { ConfirmModal } from '../ConfirmModal';
 
 const BASE = (import.meta as any).env?.VITE_API_URL || '';
 const call = async <T,>(path: string, method = 'GET', body?: any): Promise<T> => {
@@ -85,6 +86,21 @@ export const OptimizeWizard: React.FC<{
   });
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
+  const [confirmDlg, setConfirmDlg] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmText: string;
+    type: 'warning' | 'danger' | 'info';
+    onConfirm: () => void;
+  }>({
+    isOpen: false,
+    title: '',
+    message: '',
+    confirmText: 'Lanjutkan',
+    type: 'warning',
+    onConfirm: () => {},
+  });
   const notified = useRef<string | null>(null);
 
   // Target AP selector state (for fleet mode so user-optimized APs are never overwritten)
@@ -250,21 +266,7 @@ export const OptimizeWizard: React.FC<{
     }
   }, [job?.status, job?.run_id, onApplied]);
 
-  const start = async () => {
-    if (busy) return;
-    if (fleet && totalFleetCount > 0 && selectedCount === 0) {
-      setMsg('Pilih minimal 1 AP target untuk dioptimalkan.');
-      setShowTargetPicker(true);
-      return;
-    }
-    const targetIdsList = fleet && totalFleetCount > 0 ? Array.from(selectedApIds) : undefined;
-    const confirmText = fleet
-      ? isPartialFleet
-        ? `Optimalkan ${selectedCount} AP terpilih dan kirim perubahan?\n\n${lockedCount} AP lainnya DIKUNCI (tidak akan discan maupun diubah konfigurasinya). Push dilakukan satu AP per satu AP. Radio AP terpilih bisa restart singkat (10–30 detik).`
-        : `Optimalkan SEMUA AP (${totalFleetCount || 'armada'}) dan kirim perubahan?\n\nChannel dihitung bersama antar-AP. Push dilakukan satu AP per satu AP; kalau klien di sebuah AP turun melebihi batas, AP itu dikembalikan otomatis. Radio bisa restart singkat (klien terputus 10–30 detik per AP).`
-      : 'Optimalkan AP ini dan kirim perbaikan ke AP?\n\nOptimasi channel tetap dikelola global (fleet), tetapi PERBAIKAN (radio mati, frequency=auto, channel di luar rencana) tetap dikirim. TX power & steering ikut. Radio bisa restart singkat (klien terputus 10–30 detik).';
-
-    if (!dryRun && !window.confirm(confirmText)) return;
+  const executeStart = async (targetIdsList?: string[]) => {
     setBusy(true);
     setMsg(null);
     try {
@@ -286,10 +288,44 @@ export const OptimizeWizard: React.FC<{
     }
   };
 
-  const rollback = async () => {
-    if (!job) return;
-    if (!window.confirm('Batalkan semua perubahan dari optimasi terakhir dan kembalikan konfigurasi AP?'))
+  const start = async () => {
+    if (busy) return;
+    if (fleet && totalFleetCount > 0 && selectedCount === 0) {
+      setMsg('Pilih minimal 1 AP target untuk dioptimalkan.');
+      setShowTargetPicker(true);
       return;
+    }
+    const targetIdsList = fleet && totalFleetCount > 0 ? Array.from(selectedApIds) : undefined;
+    if (dryRun) {
+      await executeStart(targetIdsList);
+      return;
+    }
+    const confirmTitle = fleet
+      ? isPartialFleet
+        ? `Optimalkan ${selectedCount} AP Terpilih?`
+        : `Optimalkan Semua AP (${totalFleetCount || 'Armada'})?`
+      : 'Optimalkan AP Ini & Kirim Perbaikan?';
+    const confirmText = fleet
+      ? isPartialFleet
+        ? `${lockedCount} AP lainnya DIKUNCI (tidak akan discan maupun diubah konfigurasinya). Push dilakukan paralel dengan pengaman otomatis; radio AP terpilih bisa restart singkat (10–30 detik).`
+        : `Channel dihitung bersama antar-AP. Push dilakukan dengan pengaman otomatis; kalau AP mengalami blackout, konfigurasi dikembalikan otomatis. Radio bisa restart singkat (klien terputus 10–30 detik per AP).`
+      : 'Optimasi channel tetap dikelola global (fleet), tetapi PERBAIKAN (radio mati, frequency=auto, channel di luar rencana) tetap dikirim. TX power & steering ikut diterapkan. Radio bisa restart singkat (klien terputus 10–30 detik).';
+
+    setConfirmDlg({
+      isOpen: true,
+      title: confirmTitle,
+      message: confirmText,
+      confirmText: 'Ya, Jalankan Optimize',
+      type: 'warning',
+      onConfirm: () => {
+        setConfirmDlg((prev) => ({ ...prev, isOpen: false }));
+        executeStart(targetIdsList);
+      },
+    });
+  };
+
+  const executeRollback = async () => {
+    if (!job) return;
     setBusy(true);
     const parts: string[] = [];
     try {
@@ -310,6 +346,21 @@ export const OptimizeWizard: React.FC<{
     }
   };
 
+  const rollback = () => {
+    if (!job) return;
+    setConfirmDlg({
+      isOpen: true,
+      title: 'Batalkan Perubahan Optimasi?',
+      message: 'Semua perubahan dari optimasi terakhir akan dibatalkan dan konfigurasi radio AP dikembalikan ke snapshot sebelumnya.',
+      confirmText: 'Ya, Rollback AP',
+      type: 'danger',
+      onConfirm: () => {
+        setConfirmDlg((prev) => ({ ...prev, isOpen: false }));
+        executeRollback();
+      },
+    });
+  };
+
   const saveCfg = async (patch: Partial<RrmConfig>) => {
     setCfg((p) => (p ? { ...p, ...patch } : p));
     try {
@@ -328,7 +379,13 @@ export const OptimizeWizard: React.FC<{
   const running = job?.status === 'running';
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-sm">
+    <div
+      className={
+        fleet
+          ? 'bg-white/60 border border-white/70 rounded-xl p-4'
+          : 'bg-white border border-slate-200/90 rounded-lg p-5'
+      }
+    >
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <Sparkles className="w-4 h-4 text-blue-600" />
@@ -1333,6 +1390,17 @@ export const OptimizeWizard: React.FC<{
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={confirmDlg.isOpen}
+        title={confirmDlg.title}
+        message={confirmDlg.message}
+        confirmText={confirmDlg.confirmText}
+        cancelText="Batal"
+        type={confirmDlg.type}
+        onConfirm={confirmDlg.onConfirm}
+        onCancel={() => setConfirmDlg((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

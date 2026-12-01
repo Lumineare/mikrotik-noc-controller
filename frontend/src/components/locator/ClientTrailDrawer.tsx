@@ -101,10 +101,10 @@ export const ClientTrailDrawer: React.FC<ClientTrailDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-slate-900/40 backdrop-blur-xs flex justify-end transition-opacity">
-      <div className="w-full max-w-xl bg-white h-full shadow-2xl flex flex-col border-l border-slate-200 animate-in slide-in-from-right duration-200">
+    <div className="fixed inset-0 z-50 overflow-hidden glass-backdrop flex justify-end transition-opacity">
+      <div className="w-full max-w-xl glass-modal h-full flex flex-col animate-in slide-in-from-right duration-200">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
+        <div className="px-5 py-4 flex items-center justify-between glass-modal-header">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-blue-50 border border-blue-200">
               {getDeviceIcon(client?.device_type)}

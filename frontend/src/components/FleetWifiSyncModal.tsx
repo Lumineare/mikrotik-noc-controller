@@ -17,6 +17,7 @@ import {
 import { FleetDevice } from '../types';
 import { api } from '../api/client';
 import { ActionProgressModal, useActionProgress } from './ActionProgressModal';
+import { ConfirmModal } from './ConfirmModal';
 
 interface FleetWifiSyncModalProps {
   isOpen: boolean;
@@ -53,6 +54,7 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
 }) => {
   const [action, setAction] = useState<SyncAction>('rotate_password');
   const [targetSsid, setTargetSsid] = useState('');
+  const [masterSsid, setMasterSsid] = useState('');
   const [newSsid, setNewSsid] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -69,8 +71,9 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
   const [apSearch, setApSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState('ALL');
 
-  // Discovered SSIDs
+  // Discovered SSIDs & Master SSIDs
   const [ssids, setSsids] = useState<FleetSsidItem[]>([]);
+  const [masterSsids, setMasterSsids] = useState<FleetSsidItem[]>([]);
   const [scanningSsids, setScanningSsids] = useState(false);
   const [scanNote, setScanNote] = useState<string | null>(null);
 
@@ -83,6 +86,7 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
     results: SyncResultItem[];
   } | null>(null);
   const { progress: actionProgress, runAction, closeProgress } = useActionProgress();
+  const [confirmSyncMsg, setConfirmSyncMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -128,7 +132,11 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
     try {
       const res = await api.getFleetWifiSsids();
       setSsids(res.ssids || []);
-      setScanNote(`Terdeteksi ${res.ssids.length} SSID unik dari ${res.scanned_ok}/${res.total_devices} AP.`);
+      const masters = res.master_ssids || [];
+      setMasterSsids(masters);
+      setScanNote(
+        `Terdeteksi ${res.ssids.length} SSID (${masters.length} Master SSID) dari ${res.scanned_ok}/${res.total_devices} AP.`
+      );
       if (!targetSsid && res.ssids.length > 0 && action !== 'create_ssid') {
         setTargetSsid(res.ssids[0].ssid);
       }
@@ -137,6 +145,21 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
     } finally {
       setScanningSsids(false);
     }
+  };
+
+  useEffect(() => {
+    if (isOpen && action === 'create_ssid' && masterSsids.length === 0 && !scanningSsids) {
+      handleScanSsids();
+    }
+  }, [isOpen, action]);
+
+  const handlePickMasterSsid = (item: FleetSsidItem | null) => {
+    if (!item) {
+      setMasterSsid('');
+      return;
+    }
+    setMasterSsid(item.ssid);
+    setSelectedIds(new Set(item.device_ids));
   };
 
   const handlePickDiscoveredSsid = (item: FleetSsidItem) => {
@@ -192,13 +215,18 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
         action === 'rotate_password'
           ? `ganti password SSID "${targetSsid.trim()}"`
           : action === 'create_ssid'
-          ? `buat SSID baru "${targetSsid.trim()}"`
+          ? `buat Virtual SSID "${targetSsid.trim()}"${masterSsid.trim() ? ` pada Master SSID "${masterSsid.trim()}"` : ''}`
           : `ubah SSID "${targetSsid.trim()}" menjadi "${newSsid.trim()}"`;
-      const ok = window.confirm(
-        `Terapkan ${actionLabel} ke ${selectedIds.size} AP terpilih?\n\nKlien yang sedang terhubung ke SSID terkait mungkin perlu menyambung ulang.`
+      setConfirmSyncMsg(
+        `Terapkan ${actionLabel} ke ${selectedIds.size} AP terpilih? Klien yang sedang terhubung ke SSID terkait mungkin perlu menyambung ulang.`
       );
-      if (!ok) return;
+      return;
     }
+
+    await executeSync(true);
+  };
+
+  const executeSync = async (dryRun: boolean) => {
 
     setRunning(true);
     setSyncResp(null);
@@ -227,6 +255,7 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
             action,
             device_ids: Array.from(selectedIds),
             target_ssid: targetSsid.trim(),
+            master_ssid: action === 'create_ssid' && masterSsid.trim() ? masterSsid.trim() : undefined,
             new_ssid: action === 'rename_ssid' ? newSsid.trim() : undefined,
             password: password.trim() || undefined,
             security_mode: securityMode,
@@ -265,17 +294,17 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-backdrop"
       onClick={() => !running && onClose()}
     >
       <div
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl max-h-[92vh] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-5xl max-h-[92vh] glass-modal rounded-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 bg-slate-50 border-b border-slate-200 shrink-0">
+        <div className="flex items-center justify-between px-5 py-3.5 glass-modal-header shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
               <Wifi className="w-4 h-4" />
@@ -395,6 +424,58 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Pick Master SSID Induk (for create_ssid) */}
+              {action === 'create_ssid' && (
+                <div className="space-y-2 pb-2.5 border-b border-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-700">Master SSID Induk</span>
+                    <button
+                      type="button"
+                      onClick={handleScanSsids}
+                      disabled={scanningSsids}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-mono font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${scanningSsids ? 'animate-spin text-blue-600' : ''}`} />
+                      <span>{scanningSsids ? 'Memindai...' : 'Scan Master SSID'}</span>
+                    </button>
+                  </div>
+                  {scanNote && <p className="text-[10.5px] font-mono text-slate-500">{scanNote}</p>}
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handlePickMasterSsid(null)}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                        !masterSsid
+                          ? 'bg-blue-600 text-white border-blue-600 font-bold'
+                          : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400'
+                      }`}
+                    >
+                      Semua Master Radio
+                    </button>
+                    {masterSsids.map((m) => (
+                      <button
+                        key={m.ssid}
+                        type="button"
+                        onClick={() => handlePickMasterSsid(m)}
+                        className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                          masterSsid === m.ssid
+                            ? 'bg-blue-600 text-white border-blue-600 font-bold'
+                            : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400'
+                        }`}
+                        title={`Master SSID di ${m.ap_count} AP (${m.bands.join('/')}) · klik untuk pilih Master SSID & AP-nya`}
+                      >
+                        {m.ssid} <span className="opacity-75">({m.ap_count} AP · {m.bands.join('/') || 'radio'})</span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10.5px] text-slate-500">
+                    {masterSsid
+                      ? `Virtual SSID baru hanya akan ditambahkan pada radio Master yang menyiarkan "${masterSsid}". AP tanpa Master SSID ini dilewati otomatis.`
+                      : 'Pilih salah satu Master SSID di atas jika ingin menambahkan Virtual SSID hanya pada radio Master tertentu.'}
+                  </p>
                 </div>
               )}
 
@@ -748,6 +829,20 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
 
       {/* Non-closable Blocking Loading / Error Modal */}
       <ActionProgressModal state={actionProgress} onClose={closeProgress} />
+
+      <ConfirmModal
+        isOpen={!!confirmSyncMsg}
+        title="Terapkan Sinkronisasi Wi-Fi?"
+        message={confirmSyncMsg || ''}
+        confirmText={`Terapkan ke ${selectedIds.size} AP`}
+        cancelText="Batal"
+        type="warning"
+        onConfirm={() => {
+          setConfirmSyncMsg(null);
+          executeSync(false);
+        }}
+        onCancel={() => setConfirmSyncMsg(null)}
+      />
     </div>
   );
 };

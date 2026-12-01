@@ -53,6 +53,8 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
     notify_on_ethernet_downgrade: true,
     notify_on_rf_conflict: true,
     check_interval_sec: 30,
+    down_confirm_strikes: 3,
+    down_cooldown_sec: 300,
   });
 
   const loadConfig = async () => {
@@ -175,8 +177,8 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
-      <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-xl w-full shadow-2xl text-slate-900 space-y-4 max-h-[90vh] flex flex-col">
+    <div className="fixed inset-0 glass-backdrop flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+      <div className="glass-modal rounded-2xl p-6 max-w-xl w-full text-slate-900 space-y-4 max-h-[90vh] flex flex-col">
         {/* Modal Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 shrink-0">
           <div className="flex items-center gap-2.5">
@@ -395,6 +397,77 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
                       className="rounded accent-sky-600"
                     />
                   </label>
+
+                  {config.notify_on_down && (
+                    <div className="pl-6 pr-2 py-2 space-y-2.5 bg-slate-50/70 rounded-xl border border-slate-200/70">
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-mono text-slate-500 mb-1">
+                            Interval Cek (dtk)
+                          </label>
+                          <input
+                            type="number"
+                            min={10}
+                            max={300}
+                            step={5}
+                            value={config.check_interval_sec ?? 30}
+                            onChange={(e) =>
+                              setConfig({
+                                ...config,
+                                check_interval_sec: Math.max(10, Math.min(300, Number(e.target.value) || 30)),
+                              })
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-sky-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-slate-500 mb-1">
+                            Konfirmasi Gagal
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={config.down_confirm_strikes ?? 3}
+                            onChange={(e) =>
+                              setConfig({
+                                ...config,
+                                down_confirm_strikes: Math.max(1, Math.min(10, Number(e.target.value) || 3)),
+                              })
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-sky-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-slate-500 mb-1">
+                            Cooldown (menit)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={60}
+                            value={Math.round((config.down_cooldown_sec ?? 300) / 60)}
+                            onChange={(e) =>
+                              setConfig({
+                                ...config,
+                                down_cooldown_sec:
+                                  Math.max(1, Math.min(60, Number(e.target.value) || 5)) * 60,
+                              })
+                            }
+                            className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-sky-500"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[10px] text-slate-500 leading-snug">
+                        Anti-flapping: AP baru dianggap offline setelah gagal{' '}
+                        <span className="font-mono font-bold text-slate-700">
+                          {config.down_confirm_strikes ?? 3}x berturut-turut
+                        </span>{' '}
+                        (~{((config.down_confirm_strikes ?? 3) - 1) * (config.check_interval_sec ?? 30)}–
+                        {(config.down_confirm_strikes ?? 3) * (config.check_interval_sec ?? 30)} detik), plus 1x retry otomatis per siklus.
+                      </p>
+                    </div>
+                  )}
 
                   <label className="flex items-center justify-between p-2 rounded-xl hover:bg-slate-50 cursor-pointer">
                     <span className="flex items-center gap-2">

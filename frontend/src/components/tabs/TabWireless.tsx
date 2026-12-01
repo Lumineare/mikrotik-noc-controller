@@ -41,6 +41,12 @@ import { api } from '../../api/client';
 import { ConfirmModal } from '../ConfirmModal';
 import { AlertModal } from '../AlertModal';
 import { ActionProgressModal, useActionProgress } from '../ActionProgressModal';
+import {
+  classifySsidGroup,
+  SsidGroupFilter,
+  ssidGroupBadgeClass,
+  ssidGroupLabel,
+} from '../../utils/ssidGroup';
 
 interface TabWirelessProps {
   deviceId?: string;
@@ -57,6 +63,7 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'clients' | 'ssids' | 'secprofiles'>('clients');
   const [search, setSearch] = useState('');
+  const [ssidGroupFilter, setSsidGroupFilter] = useState<SsidGroupFilter>('all');
   const [interfaces, setInterfaces] = useState<WirelessInterface[]>([]);
   const [securityProfiles, setSecurityProfiles] = useState<string[]>([]);
   const [detailedProfiles, setDetailedProfiles] = useState<SecurityProfileDetail[]>([]);
@@ -155,7 +162,11 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
       setInterfaces(data.interfaces || []);
       setSecurityProfiles(data.security_profiles || []);
       setMasterOptions(data.master_options || ['wlan1', 'wlan2']);
-      if (data.master_options?.length > 0 && !masterOptions.includes(masterIface)) {
+      if (
+        data.master_options?.length > 0 &&
+        !masterIface.startsWith('ALL_SSID::') &&
+        !data.master_options.includes(masterIface)
+      ) {
         setMasterIface(data.master_options[0]);
       }
       if (data.security_profiles?.length > 0 && !selectedProfile) {
@@ -364,6 +375,21 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
     }
   };
 
+  const masterInterfaces = interfaces.filter(
+    (w) => !w.master_interface || w.master_interface === 'none'
+  );
+
+  const masterSsidGroups = Array.from(
+    masterInterfaces.reduce((acc, w) => {
+      const key = (w.ssid || '').trim();
+      if (!key) return acc;
+      const list = acc.get(key) || [];
+      list.push(w);
+      acc.set(key, list);
+      return acc;
+    }, new Map<string, WirelessInterface[]>())
+  ).filter(([, list]) => list.length > 1);
+
   // Submit Create SSID
   const handleCreateSsid = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -376,31 +402,55 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
       return;
     }
 
+    const targetMasters: string[] = masterIface.startsWith('ALL_SSID::')
+      ? masterInterfaces
+          .filter((w) => (w.ssid || '').trim() === masterIface.slice('ALL_SSID::'.length))
+          .map((w) => w.name)
+      : [masterIface];
+
+    if (targetMasters.length === 0) {
+      showFeedback('err', 'Master interface tidak ditemukan!');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const targetSsid = ssidName.trim();
+      const targetDesc =
+        targetMasters.length > 1
+          ? `${targetMasters.join(' + ')} (Master SSID "${masterIface.slice('ALL_SSID::'.length)}")`
+          : targetMasters[0];
+
       const res = await runAction(
         {
           loadingTitle: 'Menambahkan Virtual AP / SSID...',
-          loadingMessage: `Membuat SSID "${targetSsid}" pada interface ${masterIface} di MikroTik...`,
+          loadingMessage: `Membuat Virtual SSID "${targetSsid}" pada ${targetDesc} di MikroTik...`,
           successTitle: 'SSID Berhasil Ditambahkan!',
           errorTitle: 'Gagal Membuat SSID',
         },
         async () => {
-          await api.addWirelessInterface({
-            device: deviceId,
-            master_interface: masterIface,
-            name: customName.trim() || undefined,
-            ssid: targetSsid,
-            security_mode: secMode,
-            password: secMode === 'password' ? secPassword : undefined,
-            security_profile: secMode === 'existing' ? selectedProfile : undefined,
-            vlan_mode: vlanMode,
-            vlan_id: vlanMode === 'use-tag' ? vlanId : undefined,
-            add_bridge: addBridge,
-            bridge_name: 'bridge1',
-            hide_ssid: hideSsid,
-          });
+          const baseCustom = customName.trim();
+          for (const mName of targetMasters) {
+            const ifaceCustomName = baseCustom
+              ? targetMasters.length > 1
+                ? `${baseCustom}-${mName}`
+                : baseCustom
+              : undefined;
+            await api.addWirelessInterface({
+              device: deviceId,
+              master_interface: mName,
+              name: ifaceCustomName,
+              ssid: targetSsid,
+              security_mode: secMode,
+              password: secMode === 'password' ? secPassword : undefined,
+              security_profile: secMode === 'existing' ? selectedProfile : undefined,
+              vlan_mode: vlanMode,
+              vlan_id: vlanMode === 'use-tag' ? vlanId : undefined,
+              add_bridge: addBridge,
+              bridge_name: 'bridge1',
+              hide_ssid: hideSsid,
+            });
+          }
           await loadInterfaces();
           await loadSecProfiles();
           if (onRefresh) onRefresh();
@@ -408,7 +458,12 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
       );
 
       if (res.ok) {
-        showFeedback('ok', `Virtual AP SSID "${targetSsid}" berhasil ditambahkan ke MikroTik!`);
+        showFeedback(
+          'ok',
+          targetMasters.length > 1
+            ? `${targetMasters.length} Virtual AP SSID "${targetSsid}" berhasil ditambahkan (${targetMasters.join(', ')})!`
+            : `Virtual AP SSID "${targetSsid}" berhasil ditambahkan ke ${targetMasters[0]}!`
+        );
         setShowAddModal(false);
         setSsidName('');
         setSecPassword('');
@@ -524,14 +579,37 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
     });
   };
 
+  const ifaceSsidLookup = interfaces.reduce<Record<string, string>>((acc, w) => {
+    if (w.name && w.ssid) acc[w.name] = w.ssid;
+    return acc;
+  }, {});
+
+  const resolveClientSsid = (c: WirelessClient) => c.ssid || ifaceSsidLookup[c.interface] || '';
+
+  const ssidGroupCounts = clients.reduce(
+    (acc, c) => {
+      const grp = classifySsidGroup(resolveClientSsid(c), c.interface);
+      acc[grp] += 1;
+      return acc;
+    },
+    { rsu: 0, free_rsu: 0, other: 0 }
+  );
+
   // Filter clients
   const filteredClients = clients.filter((c) => {
+    const clientSsid = resolveClientSsid(c);
+    if (ssidGroupFilter !== 'all') {
+      if (classifySsidGroup(clientSsid, c.interface) !== ssidGroupFilter) return false;
+    }
     const q = search.toLowerCase().trim();
     if (!q) return true;
     return (
       c.mac.toLowerCase().includes(q) ||
       (c.interface && c.interface.toLowerCase().includes(q)) ||
+      (clientSsid && clientSsid.toLowerCase().includes(q)) ||
       (c.ip && c.ip.toLowerCase().includes(q)) ||
+      (c.device_name && c.device_name.toLowerCase().includes(q)) ||
+      (c.brand && c.brand.toLowerCase().includes(q)) ||
       (c.comment && c.comment.toLowerCase().includes(q))
     );
   });
@@ -618,15 +696,66 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
         {/* Right Action Tools */}
         <div className="flex items-center gap-2.5">
           {subTab === 'clients' && (
-            <div className="relative max-w-xs w-full">
-              <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter MAC, IP, atau interface..."
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-8 pr-3 py-1.5 text-xs font-mono text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-600 shadow-xs"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-[11px] font-mono">
+                <button
+                  type="button"
+                  onClick={() => setSsidGroupFilter('all')}
+                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                    ssidGroupFilter === 'all'
+                      ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Semua ({clients.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSsidGroupFilter('rsu')}
+                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                    ssidGroupFilter === 'rsu'
+                      ? 'bg-blue-600 text-white font-bold shadow-2xs'
+                      : 'text-blue-700 hover:bg-blue-50'
+                  }`}
+                >
+                  RSU ({ssidGroupCounts.rsu})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSsidGroupFilter('free_rsu')}
+                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                    ssidGroupFilter === 'free_rsu'
+                      ? 'bg-emerald-600 text-white font-bold shadow-2xs'
+                      : 'text-emerald-700 hover:bg-emerald-50'
+                  }`}
+                >
+                  Free RSU ({ssidGroupCounts.free_rsu})
+                </button>
+                {ssidGroupCounts.other > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSsidGroupFilter('other')}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                      ssidGroupFilter === 'other'
+                        ? 'bg-slate-700 text-white font-bold shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    Lainnya ({ssidGroupCounts.other})
+                  </button>
+                )}
+              </div>
+
+              <div className="relative max-w-xs w-52">
+                <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter MAC, IP, SSID..."
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-8 pr-3 py-1.5 text-xs font-mono text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-600 shadow-xs"
+                />
+              </div>
             </div>
           )}
 
@@ -804,9 +933,23 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-medium">
-                            {c.interface || 'wlan1'}
-                          </span>
+                          {(() => {
+                            const cSsid = resolveClientSsid(c);
+                            const grp = classifySsidGroup(cSsid, c.interface);
+                            return (
+                              <div className="flex flex-col items-start gap-1">
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-bold ${ssidGroupBadgeClass(grp)}`}
+                                  title={cSsid || ssidGroupLabel(grp)}
+                                >
+                                  {cSsid || ssidGroupLabel(grp)}
+                                </span>
+                                <span className="text-[10px] text-slate-500 font-mono">
+                                  {c.interface || 'wlan1'}
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2">
@@ -988,6 +1131,20 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
                     </td>
                     <td className="py-3 px-4 text-center">
                       <div className="flex items-center justify-center gap-1.5">
+                        {/* Quick Add Virtual SSID under this Physical Master */}
+                        {!isVirtual && (
+                          <button
+                            onClick={() => {
+                              setMasterIface(w.name);
+                              setShowAddModal(true);
+                            }}
+                            className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 transition-colors cursor-pointer shadow-xs"
+                            title={`Tambah Virtual SSID di bawah Master ${w.name} (${w.ssid || 'Tanpa SSID'})`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
                         {/* RF Spectrum Scan for Master radio */}
                         {!isVirtual && onOpenRfScan && (
                           <button
@@ -1167,8 +1324,8 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
 
       {/* MODAL: EDIT WIRELESS INTERFACE & SSID */}
       {showEditModal && editingIface && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-4 animate-scaleIn">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-3">
@@ -1556,8 +1713,8 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
 
       {/* MODAL: CREATE SSID (VIRTUAL AP) */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-4 animate-scaleIn">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-3">
@@ -1580,24 +1737,48 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
             </div>
 
             <form onSubmit={handleCreateSsid} className="space-y-4">
-              {/* Master Interface */}
+              {/* Master SSID & Radio Interface */}
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">
-                  Master Interface (Radio Fisik)
+                  Master SSID / Radio Induk
                 </label>
                 <select
                   value={masterIface}
                   onChange={(e) => setMasterIface(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 focus:outline-none focus:bg-white focus:border-blue-600 font-mono shadow-xs"
                 >
-                  {masterOptions.map((m) => (
-                    <option key={m} value={m}>
-                      {m} {m === 'wlan1' ? '(2.4 GHz)' : m === 'wlan2' ? '(5 GHz)' : ''}
+                  {masterSsidGroups.map(([mSsid, list]) => (
+                    <option key={`all-${mSsid}`} value={`ALL_SSID::${mSsid}`}>
+                      Semua Radio Master "{mSsid}" ({list.map((x) => x.name).join(' + ')})
                     </option>
                   ))}
+                  {masterInterfaces.length > 0
+                    ? masterInterfaces.map((m) => {
+                        const bandLbl = m.band?.includes('5ghz')
+                          ? '5 GHz'
+                          : m.band?.includes('2ghz')
+                          ? '2.4 GHz'
+                          : m.name === 'wlan1'
+                          ? '2.4 GHz'
+                          : m.name === 'wlan2'
+                          ? '5 GHz'
+                          : '';
+                        return (
+                          <option key={m.name} value={m.name}>
+                            {m.name} · Master SSID: "{m.ssid || 'Tanpa SSID'}"{bandLbl ? ` (${bandLbl})` : ''}
+                          </option>
+                        );
+                      })
+                    : masterOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m} {m === 'wlan1' ? '(2.4 GHz)' : m === 'wlan2' ? '(5 GHz)' : ''}
+                        </option>
+                      ))}
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Pilih wlan1 untuk jangkauan luas (2.4GHz) atau wlan2 untuk kecepatan tinggi (5GHz).
+                  {masterIface.startsWith('ALL_SSID::')
+                    ? `Akan membuat Virtual SSID sekaligus di semua radio Master yang menyiarkan "${masterIface.slice('ALL_SSID::'.length)}".`
+                    : 'Pilih Master SSID / radio fisik induk (2.4 GHz untuk jangkauan luas, 5 GHz untuk kecepatan tinggi, atau semua radio Master sekaligus).'}
                 </p>
               </div>
 
@@ -1802,8 +1983,8 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
 
       {/* MODAL: CREATE SECURITY PROFILE */}
       {showAddSecModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-md p-6 space-y-4 animate-scaleIn">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
@@ -1888,8 +2069,8 @@ export const TabWireless: React.FC<TabWirelessProps> = ({
 
       {/* MODAL: EDIT SECURITY PROFILE */}
       {showEditSecModal && editingSecProf && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 font-mono text-xs">
-          <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 animate-scaleIn">
+        <div className="fixed inset-0 z-50 flex items-center justify-center glass-backdrop p-4 font-mono text-xs">
+          <div className="glass-modal rounded-2xl w-full max-w-md p-6 space-y-4 animate-scaleIn">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">

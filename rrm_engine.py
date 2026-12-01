@@ -421,38 +421,48 @@ def plan_tpc(aps: list[dict]) -> list[dict]:
     return out
 
 
-def steering_rules(iface_2g: str | None, iface_5g: str | None,
+def steering_rules(iface_2g: str | list[str] | None, iface_5g: str | list[str] | None,
                    clients_2g: list[dict], weak_dbm: float = -75.0,
                    dense_2g: bool = False) -> list[dict]:
-    """Access-list rules: reject weak clients on 2.4 GHz so they land on 5 GHz.
+    """Access-list rules: reject weak clients on 2.4 GHz (master + Virtual APs) so they land on 5 GHz.
 
-    When 2.4 GHz is congested (dense_2g=True), tighten threshold to -70 dBm so
-    dual-band clients migrate to 5 GHz earlier.
+    Accepts either a single interface name or a list of 2.4 GHz interfaces (e.g. ['wlan1', 'wlan3'])
+    so Virtual AP SSIDs like Guest/Free Wi-Fi are steered too.
+    When 2.4 GHz is congested (dense_2g=True), tighten threshold to -70 dBm.
     """
-    if not iface_2g or not clients_5g_capable(iface_5g):
+    ifaces_2g = [iface_2g] if isinstance(iface_2g, str) else [i for i in (iface_2g or []) if i]
+    ifaces_5g = [iface_5g] if isinstance(iface_5g, str) else [i for i in (iface_5g or []) if i]
+    if not ifaces_2g or not clients_5g_capable(ifaces_5g[0] if ifaces_5g else None):
         return []
     thr = max(weak_dbm, -70.0) if dense_2g else weak_dbm
-    weak = []
+    by_iface: dict[str, list[str]] = {}
+    default_iface = ifaces_2g[0]
     for c in clients_2g:
         try:
             sig = int(str(c.get("signal_strength", "-70")).split("@")[0])
         except (TypeError, ValueError):
             continue
         if sig < thr:
-            weak.append(c.get("mac"))
-    if not weak:
-        return []
-    return [{
-        "interface": iface_2g,
-        "signal_range": f"-120..{int(thr)}",
-        "authentication": "no",
-        "forwarding": "no",
-        "comment": "RRM-steer-5g",
-        "affected_macs": weak,
-        "rationale": f"{len(weak)} client(s) below {int(thr)} dBm on 2.4 GHz"
-                     f"{' (dense 2.4 GHz mode)' if dense_2g else ''} — "
-                     "rejected there so they associate on the cleaner 5 GHz radio",
-    }]
+            iface_name = c.get("interface") or default_iface
+            if iface_name in ifaces_2g:
+                by_iface.setdefault(iface_name, []).append(c.get("mac"))
+    rules: list[dict] = []
+    for iface_name, weak in by_iface.items():
+        if not weak:
+            continue
+        rules.append({
+            "interface": iface_name,
+            "signal_range": f"-120..{int(thr)}",
+            "allow_signal_range": f"{int(thr) + 1}..120",
+            "authentication": "no",
+            "forwarding": "no",
+            "comment": f"RRM-steer-5g-{iface_name}",
+            "affected_macs": weak,
+            "rationale": f"{len(weak)} client(s) below {int(thr)} dBm on 2.4 GHz ({iface_name})"
+                         f"{' (dense 2.4 GHz mode)' if dense_2g else ''} — "
+                         "rejected there so they associate on the cleaner 5 GHz radio",
+        })
+    return rules
 
 
 def clients_5g_capable(iface_5g: str | None) -> bool:
@@ -463,18 +473,21 @@ def plan_roam(seen: dict[str, dict[str, list[float]]],
               current: dict[str, dict],
               thr_dbm: float = -75.0, alt_min_dbm: float = -67.0,
               margin_db: float = 7.0, min_samples: int = 3,
-              max_rules: int = 50, max_per_ap: int = 3) -> list[dict]:
+              max_rules: int = 50, max_per_ap: int = 5,
+              extreme_weak_dbm: float | None = -80.0,
+              aps_with_neighbours: set[str] | None = None) -> list[dict]:
     """Roaming paksa tanpa 802.11k/v: blokir & kick MAC di AP yang lemah (<= thr_dbm)
     agar langsung pindah ke AP terdekat yang lebih kuat.
 
     `seen`    = {mac: {device_id: [rssi, ...]}}  sampel RF dari riwayat
     `current` = {mac: {"device": id, "interface": name, "band": "2g"|"5g", "rssi"?: float}}
 
-    Blokir memakai `mac-address` + `signal-range=-120..thr`, lalu klien di-kick dari
-    registration-table agar langsung reconnect ke AP terdekat. Begitu sinyalnya di AP
-    lama kembali kuat (di atas ambang), klien otomatis boleh asosiasi lagi.
-    Guard: AP alternatif harus >= alt_min_dbm (kalau tidak, klien jadi yatim) dan
-    selisihnya harus >= margin_db (histeresis, cegah osilasi).
+    Dua jalur:
+    1. Roaming terarah: RSSI <= thr_dbm DAN ada AP alternatif di riwayat >= alt_min_dbm (+margin_db).
+    2. Extreme sticky fallback (`extreme_weak_dbm`, default -80 dBm): klien sangat lemah
+       (mis. -80..-94 dBm) yang belum pernah terekam di AP lain tetap di-kick & diblokir
+       sementara di AP lemah agar HP melakukan scan ulang ke AP terdekat, selama AP itu
+       termasuk armada yang punya tetangga (atau `aps_with_neighbours` None).
     """
     out = []
     for mac, cur in current.items():
@@ -510,29 +523,58 @@ def plan_roam(seen: dict[str, dict[str, list[float]]],
                 v = sorted(float(x) for x in vals if x is not None)
                 if v:
                     alts.append((dev, v[len(v) // 2]))
-        if not alts:
-            continue
 
-        best_dev, best_rssi = max(alts, key=lambda kv: kv[1])
-        if best_rssi < alt_min_dbm or (best_rssi - cur_rssi) < margin_db:
-            continue
-        out.append({
-            "device_id": cur_dev,
-            "interface": cur.get("interface"),
-            "mac": mac,
-            "band": cur.get("band"),
-            "signal_range": f"-120..{int(thr_dbm)}",
-            "current_dbm": round(cur_rssi, 1),
-            "best_device": best_dev,
-            "best_dbm": round(best_rssi, 1),
-            "gain_db": round(best_rssi - cur_rssi, 1),
-            "samples": len(per_dev.get(cur_dev) or []),
-            "kick": True,
-            "rationale": (f"{round(cur_rssi)} dBm di {cur_dev} (<= {int(thr_dbm)} dBm) vs "
-                          f"{round(best_rssi)} dBm di {best_dev} — kick & tolak di {cur_dev} "
-                          f"agar pindah ke {best_dev}"),
-        })
-    out.sort(key=lambda r: -r["gain_db"])
+        best_dev, best_rssi = (max(alts, key=lambda kv: kv[1]) if alts else (None, None))
+        has_strong_alt = (
+            best_dev is not None
+            and best_rssi is not None
+            and best_rssi >= alt_min_dbm
+            and (best_rssi - cur_rssi) >= margin_db
+        )
+
+        if has_strong_alt:
+            out.append({
+                "device_id": cur_dev,
+                "interface": cur.get("interface"),
+                "mac": mac,
+                "band": cur.get("band"),
+                "signal_range": f"-120..{int(thr_dbm)}",
+                "current_dbm": round(cur_rssi, 1),
+                "best_device": best_dev,
+                "best_dbm": round(best_rssi, 1),
+                "gain_db": round(best_rssi - cur_rssi, 1),
+                "samples": len(per_dev.get(cur_dev) or []),
+                "kick": True,
+                "extreme_sticky": False,
+                "rationale": (f"{round(cur_rssi)} dBm di {cur_dev} (<= {int(thr_dbm)} dBm) vs "
+                              f"{round(best_rssi)} dBm di {best_dev} — kick & tolak di {cur_dev} "
+                              f"agar pindah ke {best_dev}"),
+            })
+        elif (
+            extreme_weak_dbm is not None
+            and cur_rssi <= extreme_weak_dbm
+            and (aps_with_neighbours is None or cur_dev in aps_with_neighbours)
+        ):
+            # Klien sangat lemah (<= -80 dBm) nyangkut tanpa histori AP tetangga:
+            # paksa re-scan agar HP mencari AP yang lebih dekat.
+            out.append({
+                "device_id": cur_dev,
+                "interface": cur.get("interface"),
+                "mac": mac,
+                "band": cur.get("band"),
+                "signal_range": f"-120..{int(extreme_weak_dbm)}",
+                "current_dbm": round(cur_rssi, 1),
+                "best_device": best_dev or "auto-rescan",
+                "best_dbm": round(best_rssi, 1) if best_rssi is not None else None,
+                "gain_db": round(abs(cur_rssi - extreme_weak_dbm) + 1.0, 1),
+                "samples": len(per_dev.get(cur_dev) or []),
+                "kick": True,
+                "extreme_sticky": True,
+                "rationale": (f"Sticky ekstrem {round(cur_rssi)} dBm di {cur_dev} "
+                              f"(<= {int(extreme_weak_dbm)} dBm, {cur.get('interface')}) — "
+                              "kick & tolak sementara agar klien re-scan ke AP terdekat"),
+            })
+    out.sort(key=lambda r: (0 if not r.get("extreme_sticky") else 1, -r["gain_db"]))
     # Batasi max_per_ap agar tidak pernah meng-kick terlalu banyak klien sekaligus dari 1 AP
     capped = []
     per_ap: dict[str, int] = {}
@@ -663,5 +705,28 @@ if __name__ == "__main__":
                  "noise": {5180: -95, 5220: -95, 5785: -95}}]
     d5_plan = plan_dca(dense_5g)
     assert d5_plan["changes"] and d5_plan["changes"][0].get("fix_width") == "20mhz", d5_plan
+
+    # Virtual AP steering covers both master wlan1 and virtual wlan3
+    vap_rules = steering_rules(
+        ["wlan1", "wlan3"], ["wlan2", "wlan4"],
+        [{"mac": "CC", "interface": "wlan3", "signal_strength": "-81@6Mbps"}],
+    )
+    assert len(vap_rules) == 1 and vap_rules[0]["interface"] == "wlan3", vap_rules
+
+    # Extreme sticky fallback: -83 dBm with no neighbour history still kicked on dense fleet AP
+    ext_roam = plan_roam(
+        {"DD": {"a": [-83, -84, -82]}},
+        {"DD": {"device": "a", "interface": "wlan2", "band": "5g", "rssi": -83.0}},
+        extreme_weak_dbm=-80.0,
+        aps_with_neighbours={"a"},
+    )
+    assert len(ext_roam) == 1 and ext_roam[0]["extreme_sticky"] and ext_roam[0]["signal_range"] == "-120..-80", ext_roam
+    # Isolated outdoor AP (not in aps_with_neighbours) is NOT extreme-kicked
+    assert plan_roam(
+        {"DD": {"iso": [-83, -84, -82]}},
+        {"DD": {"device": "iso", "interface": "wlan2", "band": "5g", "rssi": -83.0}},
+        extreme_weak_dbm=-80.0,
+        aps_with_neighbours={"a"},
+    ) == []
 
     print("rrm_engine self-check OK")

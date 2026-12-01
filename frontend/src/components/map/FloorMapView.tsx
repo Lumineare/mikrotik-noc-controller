@@ -29,6 +29,7 @@ import { ChannelAnalyzerDrawer } from './ChannelAnalyzerDrawer';
 import { RfScanDrawer } from './RfScanDrawer';
 import { ApClientsModal } from './ApClientsModal';
 import { ActionProgressModal, useActionProgress } from '../ActionProgressModal';
+import { ConfirmModal } from '../ConfirmModal';
 
 interface FloorMapViewProps {
   onSelectDevice?: (deviceId: string) => void;
@@ -43,6 +44,13 @@ export const FloorMapView: React.FC<FloorMapViewProps> = ({ onSelectDevice }) =>
   const [heatmapMode, setHeatmapMode] = useState<'none' | '2.4ghz' | '5ghz' | 'density'>('2.4ghz');
   const [selectedClientsAp, setSelectedClientsAp] = useState<ApPlacement | null>(null);
   const { progress: actionProgress, runAction, closeProgress } = useActionProgress();
+  const [confirmDlg, setConfirmDlg] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmText: string;
+    onConfirm: () => void;
+  }>({ isOpen: false, title: '', message: '', confirmText: 'Ya, Lanjutkan', onConfirm: () => {} });
 
   // Zoom & Pan
   const [zoom, setZoom] = useState(1);
@@ -489,83 +497,106 @@ export const FloorMapView: React.FC<FloorMapViewProps> = ({ onSelectDevice }) =>
   };
 
   // Delete floor
-  const handleDeleteFloor = async (floorId: string) => {
+  const handleDeleteFloor = (floorId: string) => {
     const target = floors.find((f) => f.id === floorId);
     if (!target) return;
     const msg =
       floors.length > 1
-        ? `Yakin ingin menghapus denah "${target.name}"?\nSeluruh perangkat AP yang terpasang di lantai ini akan dikembalikan ke daftar Perangkat Belum Dipasang.`
+        ? `Yakin ingin menghapus denah "${target.name}"? Seluruh perangkat AP yang terpasang di lantai ini akan dikembalikan ke daftar Perangkat Belum Dipasang.`
         : `Ini adalah satu-satunya denah yang tersisa. Menghapus denah "${target.name}" akan meresetnya menjadi denah kosong baru. Lanjutkan?`;
 
-    if (!window.confirm(msg)) {
-      return;
-    }
-    await runAction(
-      {
-        loadingTitle: 'Menghapus Denah Lantai...',
-        loadingMessage: `Menghapus denah "${target.name}" dan memperbarui penempatan AP...`,
-        successTitle: 'Denah Berhasil Dihapus!',
-        errorTitle: 'Gagal Menghapus Denah',
+    setConfirmDlg({
+      isOpen: true,
+      title: `Hapus Denah "${target.name}"?`,
+      message: msg,
+      confirmText: 'Ya, Hapus Denah',
+      onConfirm: async () => {
+        setConfirmDlg((prev) => ({ ...prev, isOpen: false }));
+        await runAction(
+          {
+            loadingTitle: 'Menghapus Denah Lantai...',
+            loadingMessage: `Menghapus denah "${target.name}" dan memperbarui penempatan AP...`,
+            successTitle: 'Denah Berhasil Dihapus!',
+            errorTitle: 'Gagal Menghapus Denah',
+          },
+          async () => {
+            const res = await api.deleteFloor(floorId);
+            if (res.floors && res.floors.length > 0) {
+              setFloors(res.floors);
+              setSelectedFloorId(res.floors[0].id);
+            } else {
+              const remaining = floors.filter((f) => f.id !== floorId);
+              setFloors(remaining);
+              if (remaining.length > 0) setSelectedFloorId(remaining[0].id);
+            }
+            setPlacements((prev) => prev.filter((p) => p.floor_id !== floorId));
+          }
+        );
       },
-      async () => {
-        const res = await api.deleteFloor(floorId);
-        if (res.floors && res.floors.length > 0) {
-          setFloors(res.floors);
-          setSelectedFloorId(res.floors[0].id);
-        } else {
-          const remaining = floors.filter((f) => f.id !== floorId);
-          setFloors(remaining);
-          if (remaining.length > 0) setSelectedFloorId(remaining[0].id);
-        }
-        setPlacements((prev) => prev.filter((p) => p.floor_id !== floorId));
-      }
-    );
+    });
   };
 
   // Remove / Clear floor blueprint image
-  const handleRemoveFloorImage = async () => {
+  const handleRemoveFloorImage = () => {
     if (!currentFloor) return;
-    if (!window.confirm(`Hapus gambar blueprint dari denah "${currentFloor.name}" dan beralih ke grid denah polos?`)) {
-      return;
-    }
-    setUploading(true);
-    try {
-      const res = await runAction(
-        {
-          loadingTitle: 'Menghapus Gambar Denah...',
-          loadingMessage: `Menghapus gambar blueprint dari "${currentFloor.name}"...`,
-          successTitle: 'Gambar Denah Dihapus!',
-          errorTitle: 'Gagal Menghapus Gambar Denah',
-        },
-        async () => {
-          await api.removeFloorImage(currentFloor.id);
-          const updated = floors.map((f) => (f.id === currentFloor.id ? { ...f, image_url: '' } : f));
-          setFloors(updated);
+    const floorRef = currentFloor;
+    setConfirmDlg({
+      isOpen: true,
+      title: `Hapus Gambar Denah "${floorRef.name}"?`,
+      message: `Hapus gambar blueprint dari denah "${floorRef.name}" dan beralih ke grid denah polos?`,
+      confirmText: 'Ya, Hapus Gambar',
+      onConfirm: async () => {
+        setConfirmDlg((prev) => ({ ...prev, isOpen: false }));
+        setUploading(true);
+        try {
+          const res = await runAction(
+            {
+              loadingTitle: 'Menghapus Gambar Denah...',
+              loadingMessage: `Menghapus gambar blueprint dari "${floorRef.name}"...`,
+              successTitle: 'Gambar Denah Dihapus!',
+              errorTitle: 'Gagal Menghapus Gambar Denah',
+            },
+            async () => {
+              await api.removeFloorImage(floorRef.id);
+              const updated = floors.map((f) => (f.id === floorRef.id ? { ...f, image_url: '' } : f));
+              setFloors(updated);
+            }
+          );
+          if (res.ok) {
+            setShowUploadModal(false);
+          }
+        } finally {
+          setUploading(false);
         }
-      );
-      if (res.ok) {
-        setShowUploadModal(false);
-      }
-    } finally {
-      setUploading(false);
-    }
+      },
+    });
   };
 
   // Upload custom blueprint image
   const handleUploadBlueprint = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !currentFloor) return;
+    const floorRef = currentFloor;
     setUploading(true);
     try {
-      const res = await api.uploadFloorBlueprint(file, currentFloor.id);
-      // Update floor image
-      const updatedFloors = floors.map((f) =>
-        f.id === currentFloor.id ? { ...f, image_url: res.image_url } : f
+      const res = await runAction(
+        {
+          loadingTitle: 'Mengunggah Gambar Denah...',
+          loadingMessage: `Mengunggah "${file.name}" ke denah "${floorRef.name}"...`,
+          successTitle: 'Denah Berhasil Diunggah!',
+          errorTitle: 'Gagal Mengunggah Denah',
+        },
+        async () => {
+          const uploaded = await api.uploadFloorBlueprint(file, floorRef.id);
+          const updatedFloors = floors.map((f) =>
+            f.id === floorRef.id ? { ...f, image_url: uploaded.image_url } : f
+          );
+          setFloors(updatedFloors);
+        }
       );
-      setFloors(updatedFloors);
-      setShowUploadModal(false);
-    } catch (err) {
-      alert('Gagal mengunggah denah: ' + err);
+      if (res.ok) {
+        setShowUploadModal(false);
+      }
     } finally {
       setUploading(false);
     }
@@ -581,7 +612,7 @@ export const FloorMapView: React.FC<FloorMapViewProps> = ({ onSelectDevice }) =>
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-68px)] bg-slate-100 overflow-hidden select-none">
+    <div className="flex flex-col h-[calc(100vh-56px)] bg-slate-100 overflow-hidden select-none">
       {/* Top Map Control Toolbar */}
       <div className="bg-white border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-2xs z-30">
         {/* Left: Floor Selector & Management */}
@@ -958,8 +989,8 @@ export const FloorMapView: React.FC<FloorMapViewProps> = ({ onSelectDevice }) =>
 
       {/* Modal: Tambah Lantai Baru */}
       {showAddFloorModal && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full shadow-2xl text-slate-900 space-y-4">
+        <div className="fixed inset-0 glass-backdrop flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+          <div className="glass-modal rounded-2xl p-6 max-w-md w-full text-slate-900 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
                 <Layers className="w-5 h-5 text-blue-600" />
@@ -1069,8 +1100,8 @@ export const FloorMapView: React.FC<FloorMapViewProps> = ({ onSelectDevice }) =>
 
       {/* Modal: Unggah Gambar Denah */}
       {showUploadModal && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
-          <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full shadow-2xl text-slate-900 space-y-4">
+        <div className="fixed inset-0 glass-backdrop flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+          <div className="glass-modal rounded-2xl p-6 max-w-md w-full text-slate-900 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
                 <FileUp className="w-5 h-5 text-blue-600" />
@@ -1143,6 +1174,17 @@ export const FloorMapView: React.FC<FloorMapViewProps> = ({ onSelectDevice }) =>
 
       {/* Non-closable Blocking Loading / Error Modal */}
       <ActionProgressModal state={actionProgress} onClose={closeProgress} />
+
+      <ConfirmModal
+        isOpen={confirmDlg.isOpen}
+        title={confirmDlg.title}
+        message={confirmDlg.message}
+        confirmText={confirmDlg.confirmText}
+        cancelText="Batal"
+        type="danger"
+        onConfirm={confirmDlg.onConfirm}
+        onCancel={() => setConfirmDlg((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };
