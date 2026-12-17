@@ -63,16 +63,20 @@
 }
 
 @layer base {
+  html {
+    background-color: #f2f4f8;
+    color: #11141c;
+  }
+
   body {
-    background-color: #f1f5f9;
-    color: #0f172a;
+    background-color: #f2f4f8;
+    color: #11141c;
     font-family: 'Inter', 'Segoe UI Variable', 'Segoe UI', -apple-system, sans-serif;
-    overflow-x: hidden;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Consistent interaction affordances (R-39) */
   a[href],
   button:not(:disabled),
   summary,
@@ -89,13 +93,11 @@
     cursor: not-allowed;
   }
 
-  /* Keyboard focus indicator (R-32) */
   :focus-visible {
-    outline: 2px solid #2563eb;
+    outline: 2px solid #475569;
     outline-offset: 2px;
   }
 
-  /* Respect reduced motion preference (R-39) */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -107,58 +109,227 @@
     }
   }
 
-  /* Custom scrollbar */
+  /* Clean Light Scrollbar */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
   ::-webkit-scrollbar-track {
-    background: #f1f5f9;
+    background: #f2f4f8;
   }
   ::-webkit-scrollbar-thumb {
-    background: #cbd5e1;
-    border-radius: 3px;
+    background: #cbd2e1;
+    border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #94a3b8;
+    background: #9aa5bc;
   }
 }
 
-/* Frosted Glassmorphism / Vibrancy styling for all pop-ups & modals (user design direction) */
+/* Signature Material You Light Components */
 @layer components {
+  .my-card {
+    background-color: #ffffff;
+    border: 1px solid #e6eaf2;
+    border-radius: 26px;
+    box-shadow: 0 1px 2px rgba(17, 20, 28, 0.03);
+  }
+
+  .my-card-hover {
+    background-color: #ffffff;
+    border: 1px solid #e6eaf2;
+    border-radius: 26px;
+    box-shadow: 0 1px 2px rgba(17, 20, 28, 0.03);
+    transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  }
+  .my-card-hover:hover {
+    background-color: #fafbfe;
+    border-color: #cfd7e8;
+    box-shadow: 0 6px 18px -6px rgba(17, 20, 28, 0.08);
+  }
+
+  /* Tonal Lavender-Slate Hero Card (Light Material You counterpart) */
+  .my-hero {
+    background: linear-gradient(155deg, #d7dfef 0%, #c8d2e6 100%);
+    color: #11141c;
+    border-radius: 28px;
+    border: 1px solid #bec9df;
+  }
+
+  /* Crisp Full-Pill CTA Button */
+  .my-pill-cta {
+    background-color: #ffffff;
+    color: #11141c;
+    border-radius: 9999px;
+    font-weight: 700;
+    box-shadow: 0 2px 8px rgba(17, 20, 28, 0.07);
+    transition: background-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  }
+  .my-pill-cta:hover {
+    background-color: #f8fafd;
+    box-shadow: 0 4px 12px rgba(17, 20, 28, 0.11);
+  }
+  .my-pill-cta:active {
+    transform: scale(0.985);
+  }
+
+  /* Dark-Ink Full-Pill CTA (for primary actions on white surfaces) */
+  .my-pill-dark {
+    background-color: #1b202c;
+    color: #ffffff;
+    border-radius: 9999px;
+    font-weight: 700;
+    transition: background-color 150ms ease, transform 150ms ease;
+  }
+  .my-pill-dark:hover {
+    background-color: #2a3142;
+  }
+  .my-pill-dark:active {
+    transform: scale(0.985);
+  }
+
+  /* Floating Bottom Pill Dock (Light Frosted) */
+  .my-dock {
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid #dfe4ef;
+    box-shadow: 0 14px 34px -8px rgba(17, 20, 28, 0.16);
+    border-radius: 9999px;
+  }
+
+  /* Clean Frosted Light Modals */
   .glass-backdrop {
-    background: rgba(15, 23, 42, 0.24);
-    backdrop-filter: blur(3px);
-    -webkit-backdrop-filter: blur(3px);
+    background: rgba(15, 23, 42, 0.28);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
   }
 
   .glass-modal {
-    background: linear-gradient(
-      145deg,
-      rgba(255, 255, 255, 0.78) 0%,
-      rgba(238, 247, 255, 0.72) 48%,
-      rgba(255, 255, 255, 0.82) 100%
-    );
-    backdrop-filter: blur(20px) saturate(180%);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border: 1px solid rgba(255, 255, 255, 0.78);
+    background: #ffffff;
+    border: 1px solid #e2e7f0;
+    border-radius: 26px;
     box-shadow:
-      0 25px 50px -12px rgba(15, 23, 42, 0.22),
-      0 0 0 1px rgba(148, 163, 184, 0.28),
-      inset 0 1px 0 rgba(255, 255, 255, 0.92);
+      0 24px 54px -12px rgba(15, 23, 42, 0.18),
+      0 0 0 1px rgba(226, 231, 240, 0.7);
+    color: #11141c;
   }
 
   .glass-modal-header {
-    background: rgba(255, 255, 255, 0.48);
+    background: rgba(255, 255, 255, 0.94);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    border-bottom: 1px solid rgba(203, 213, 225, 0.65);
+    border-bottom: 1px solid #e6eaf2;
   }
 
   .glass-modal-footer {
-    background: rgba(255, 255, 255, 0.48);
+    background: rgba(248, 250, 253, 0.95);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    border-top: 1px solid rgba(203, 213, 225, 0.65);
+    border-top: 1px solid #e6eaf2;
   }
+}
+
+@keyframes slideUpDock {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 14px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.animate-slide-up {
+  animation: slideUpDock 180ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+/*
+ * Global Material You Light Polish Layer
+ * Softens all remaining internal tabs (Wireless, AI Optimizer, RRM, Locator,
+ * Floor Map, Interfaces, Firewall, Logs, Terminal) and all modals so there are
+ * zero sharp boxy corners or jarring legacy blue-600 blocks anywhere in the app.
+ */
+main .bg-white.rounded-lg,
+main .bg-white.rounded-xl,
+main .bg-white.rounded-2xl,
+.glass-modal .bg-white.rounded-lg,
+.glass-modal .bg-white.rounded-xl {
+  border-radius: 22px;
+  border-color: #e6eaf2;
+}
+
+main .border-slate-200,
+.glass-modal .border-slate-200 {
+  border-color: #e6eaf2;
+}
+
+main .border-slate-300,
+.glass-modal .border-slate-300 {
+  border-color: #d7dfef;
+}
+
+/* Harmonize legacy harsh blue-600/indigo-600 CTA buttons to sleek Material You dark pills */
+main button.bg-blue-600,
+main button.bg-indigo-600,
+.glass-modal button.bg-blue-600,
+.glass-modal button.bg-indigo-600 {
+  background-color: #1b202c;
+  border-radius: 9999px;
+}
+main button.bg-blue-600:hover,
+main button.bg-indigo-600:hover,
+.glass-modal button.bg-blue-600:hover,
+.glass-modal button.bg-indigo-600:hover {
+  background-color: #2a3142;
+}
+
+/* Soften legacy rectangular inputs & selects across tabs/modals */
+main input[type='text']:not(.rounded-full),
+main input[type='password']:not(.rounded-full),
+main input[type='number']:not(.rounded-full),
+main input[type='search']:not(.rounded-full),
+main select:not(.rounded-full):not(.bg-transparent),
+main textarea,
+.glass-modal input[type='text']:not(.rounded-full),
+.glass-modal input[type='password']:not(.rounded-full),
+.glass-modal input[type='number']:not(.rounded-full),
+.glass-modal select:not(.rounded-full):not(.bg-transparent),
+.glass-modal textarea {
+  border-radius: 16px;
+  background-color: #f4f6fa;
+  border-color: #dfe4ef;
+}
+main input[type='text']:focus,
+main input[type='password']:focus,
+main input[type='number']:focus,
+main select:focus,
+main textarea:focus,
+.glass-modal input:focus,
+.glass-modal select:focus,
+.glass-modal textarea:focus {
+  background-color: #ffffff;
+  border-color: #4a5568;
+}
+
+/* Soften status/accent chips across tabs & modals */
+main .bg-blue-50,
+.glass-modal .bg-blue-50 {
+  background-color: #e8f2fe;
+}
+main .bg-emerald-50,
+.glass-modal .bg-emerald-50 {
+  background-color: #e6f7f1;
+}
+main .bg-amber-50,
+.glass-modal .bg-amber-50 {
+  background-color: #fef5e6;
+}
+main .bg-rose-50,
+.glass-modal .bg-rose-50 {
+  background-color: #fdecef;
+}
+main .bg-indigo-50,
+.glass-modal .bg-indigo-50 {
+  background-color: #efebfd;
 }

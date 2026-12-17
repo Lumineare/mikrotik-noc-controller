@@ -26,6 +26,8 @@ from pathlib import Path
 import secrets
 import math
 import shutil
+import subprocess
+import tempfile
 
 import routeros_api
 from fastapi import FastAPI, HTTPException, Query, status, Header, UploadFile, File, Form
@@ -162,6 +164,7 @@ def init_noc_db():
             )
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_dev ON fleet_telemetry (device_id, timestamp)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON fleet_telemetry (timestamp)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_alerts_time ON alert_history (created_at DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_presence_last_seen ON client_presence (last_seen DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_presence_ap ON client_presence (ap_id)")
@@ -261,13 +264,74 @@ def db_record_fleet_telemetry(devices_probed: list[dict]):
                 INSERT INTO fleet_telemetry (timestamp, device_id, online, cpu_load, uptime, board, version)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             """, records)
-            # Prune records older than 7 days to keep db compact
-            seven_days_ago = now_ts - 7 * 86400
-            c.execute("DELETE FROM fleet_telemetry WHERE timestamp < ?", (seven_days_ago,))
             conn.commit()
             conn.close()
         except Exception:
             pass
+
+
+# Retensi otomatis SQLite (hari) — bisa diatur via .env tanpa ubah kode.
+NOC_TELEMETRY_DAYS = max(1, int(os.getenv("NOC_TELEMETRY_DAYS", "7") or 7))
+NOC_RF_SAMPLES_DAYS = max(1, int(os.getenv("NOC_RF_SAMPLES_DAYS", "14") or 14))
+NOC_ROAM_EVENTS_DAYS = max(1, int(os.getenv("NOC_ROAM_EVENTS_DAYS", "30") or 30))
+NOC_ALERT_HISTORY_DAYS = max(1, int(os.getenv("NOC_ALERT_HISTORY_DAYS", "60") or 60))
+NOC_DB_PRUNE_INTERVAL_SEC = max(600, int(os.getenv("NOC_DB_PRUNE_INTERVAL_SEC", "21600") or 21600))
+_LAST_DB_PRUNE_TS = 0.0
+
+
+def db_prune_history(allow_vacuum: bool = True) -> dict:
+    """Bersihkan histori lama secara terpusat supaya noc_history.db tidak membengkak."""
+    global _LAST_DB_PRUNE_TS
+    now_ts = time.time()
+    deleted: dict[str, int] = {}
+    vacuumed = False
+    with _DB_LOCK:
+        conn = None
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE), timeout=15.0)
+            c = conn.cursor()
+            prune_rules = [
+                ("fleet_telemetry", "timestamp", now_ts - NOC_TELEMETRY_DAYS * 86400),
+                ("rf_samples", "ts", now_ts - NOC_RF_SAMPLES_DAYS * 86400),
+                ("client_roaming_events", "timestamp", now_ts - NOC_ROAM_EVENTS_DAYS * 86400),
+                ("alert_history", "created_at", now_ts - NOC_ALERT_HISTORY_DAYS * 86400),
+                ("rf_scan_history", "ts", now_ts - 7 * 86400),
+                ("rrm_runs", "ts", now_ts - 90 * 86400),
+            ]
+            for tbl, col, cutoff in prune_rules:
+                try:
+                    cur = c.execute(f'DELETE FROM "{tbl}" WHERE "{col}" < ?', (cutoff,))
+                    deleted[tbl] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                except sqlite3.OperationalError:
+                    deleted[tbl] = 0
+            conn.commit()
+            try:
+                c.execute("PRAGMA optimize")
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
+
+            if allow_vacuum:
+                try:
+                    page_count = int((c.execute("PRAGMA page_count").fetchone() or [0])[0] or 0)
+                    freelist = int((c.execute("PRAGMA freelist_count").fetchone() or [0])[0] or 0)
+                    # VACUUM hanya bila ruang kosong >= 25% dan >= 2000 halaman (~8 MB)
+                    if page_count > 0 and freelist >= 2000 and (freelist / page_count) >= 0.25:
+                        conn.isolation_level = None
+                        c.execute("VACUUM")
+                        vacuumed = True
+                except Exception:
+                    pass
+            _LAST_DB_PRUNE_TS = now_ts
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}", "deleted": deleted, "vacuumed": vacuumed}
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    return {"ok": True, "deleted": deleted, "vacuumed": vacuumed}
 
 
 def load_env(path: Path):
@@ -1380,7 +1444,7 @@ def index():
     return HTMLResponse((BASE / "templates" / "index.html").read_text(encoding="utf-8"))
 
 
-# --- Fleet Status & Health Endpoints ---
+# --- Fleet Status & Health Endpoints (Unified Single-Pass Collector) ---
 FLEET_CACHE = {
     "last_probe": 0.0,
     "devices": [],
@@ -1399,29 +1463,93 @@ FLEET_CACHE = {
 FLEET_LOCK = threading.Lock()
 LAST_TELEMETRY_RECORD = 0.0
 
+# Cache metadata /interface/wireless (SSID & band jarang berubah -> refresh tiap 5 menit)
+WIRELESS_META_TTL_SEC = max(60.0, float(os.getenv("NOC_WIRELESS_META_TTL_SEC", "300") or 300))
+_WIRELESS_META_CACHE: dict[str, dict] = {}
+_WIRELESS_META_LOCK = threading.Lock()
+_LAST_RF_SAMPLE_TS = 0.0
+_UNIFIED_STATS: dict = {
+    "sweeps": 0,
+    "last_sweep_ts": 0.0,
+    "last_sweep_sec": 0.0,
+    "meta_cache_hits": 0,
+    "meta_cache_misses": 0,
+    "last_prune": None,
+    "last_error": None,
+}
 
-def probe_fleet() -> dict:
-    global LAST_TELEMETRY_RECORD
-    with FLEET_LOCK:
-        devs = load_devices()
 
-        def check_dev(d: dict) -> dict:
-            host = d.get("host", "").strip()
-            port = int(d.get("port", 8728))
-            user = d.get("user", "API")
-            pwd = d.get("pass", "")
-            sanitized = sanitize_device(d)
+def invalidate_wireless_meta_cache(device_id: str | None = None):
+    with _WIRELESS_META_LOCK:
+        if device_id is None:
+            _WIRELESS_META_CACHE.clear()
+        else:
+            _WIRELESS_META_CACHE.pop(device_id, None)
 
-            online = False
-            cpu_load = 0
-            board = "MikroTik"
-            version = "ROS v7"
-            uptime = "-"
-            clients_count: int | None = None
 
-            # Fast probe via native routeros_api socket
-            pool = None
-            try:
+def _extract_wireless_meta(wl_list: list[dict] | None) -> tuple[dict[str, str], dict[str, str]]:
+    master_bands: dict[str, str] = {}
+    iface_ssid: dict[str, str] = {}
+    iface_band: dict[str, str] = {}
+    for w in wl_list or []:
+        wn = w.get("name") or ""
+        if not wn:
+            continue
+        iface_ssid[wn] = (w.get("ssid") or "").strip()
+        m_if = w.get("master-interface") or ""
+        if not m_if or m_if == "none":
+            b_raw = (w.get("band") or "").lower()
+            b_lbl = "5 GHz" if ("5ghz" in b_raw or "wlan2" in wn.lower()) else "2.4 GHz"
+            master_bands[wn] = b_lbl
+            iface_band[wn] = b_lbl
+    for w in wl_list or []:
+        wn = w.get("name") or ""
+        m_if = w.get("master-interface") or ""
+        if wn and m_if and m_if != "none":
+            iface_band[wn] = master_bands.get(
+                m_if,
+                "5 GHz" if ("wlan2" in m_if.lower() or "5g" in wn.lower()) else "2.4 GHz",
+            )
+    return iface_ssid, iface_band
+
+
+def _probe_single_device_unified(d: dict, need_eth: bool = False, retry_on_fail: bool = True) -> dict:
+    """Satu koneksi API untuk semua data: resource, registration-table, ethernet (opsional),
+    dan /interface/wireless yang di-cache 5 menit."""
+    dev_id = d.get("id") or d.get("host", "")
+    host = d.get("host", "").strip()
+    port = int(d.get("port", 8728))
+    user = d.get("user", "API")
+    pwd = d.get("pass", "")
+    sanitized = sanitize_device(d)
+
+    now_ts = time.time()
+    cached_meta = None
+    with _WIRELESS_META_LOCK:
+        entry = _WIRELESS_META_CACHE.get(dev_id)
+        if entry and (now_ts - entry.get("ts", 0.0)) < WIRELESS_META_TTL_SEC:
+            cached_meta = entry
+
+    online = False
+    api_online = False
+    cpu_load = 0
+    board = "MikroTik"
+    version = "ROS v7"
+    uptime = "-"
+    clients_count: int | None = None
+    reg_list: list[dict] | None = None
+    wl_list: list[dict] = cached_meta["wl_list"] if cached_meta else []
+    iface_ssid: dict[str, str] = cached_meta["iface_ssid"] if cached_meta else {}
+    iface_band: dict[str, str] = cached_meta["iface_band"] if cached_meta else {}
+    ethernet_downgraded: list[str] = []
+    last_err = ""
+    meta_hit = cached_meta is not None
+
+    attempts = 2 if retry_on_fail else 1
+    for attempt in range(attempts):
+        pool = None
+        try:
+            with get_device_lock(host):
                 pool = routeros_api.RouterOsApiPool(
                     host,
                     username=user,
@@ -1429,58 +1557,144 @@ def probe_fleet() -> dict:
                     port=port,
                     plaintext_login=True,
                 )
-                pool.set_timeout(1.8)
+                pool.set_timeout(2.0)
                 api = pool.get_api()
                 res = api.get_resource("/system/resource").get()
                 if res:
                     online = True
+                    api_online = True
                     cpu_load = int(res[0].get("cpu-load", 0))
                     board = res[0].get("board-name", "cAP ac")
                     version = res[0].get("version", "ROS v7")
                     uptime = res[0].get("uptime", "-")
-                    # Fetch live Wi-Fi client count on the same open API connection
-                    try:
-                        reg = api.get_resource("/interface/wireless/registration-table").get()
-                        clients_count = len(reg)
-                    except Exception:
-                        try:
-                            reg2 = api.get_resource("/interface/wifi/registration-table").get()
-                            clients_count = len(reg2)
-                        except Exception:
-                            clients_count = None
-            except Exception:
-                # Fallback: simple TCP socket connect to confirm port is open even if auth failed
+
+                # Registration table (legacy wireless -> fallback wifi-qcom)
                 try:
-                    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                    s.settimeout(0.6)
-                    s.connect((host, port))
-                    s.close()
-                    online = True
-                    uptime = "Online (TCP 8728)"
+                    reg = api.get_resource("/interface/wireless/registration-table").get()
+                    reg_list = reg or []
+                    clients_count = len(reg_list)
                 except Exception:
-                    online = False
-                    uptime = "Offline"
-            finally:
-                if pool is not None:
                     try:
-                        pool.disconnect()
+                        reg2 = api.get_resource("/interface/wifi/registration-table").get()
+                        reg_list = reg2 or []
+                        clients_count = len(reg_list)
+                    except Exception:
+                        reg_list = None
+                        clients_count = None
+
+                # Metadata /interface/wireless hanya diambil saat cache kosong/kedaluwarsa
+                if not meta_hit:
+                    try:
+                        fetched_wl = api.get_resource("/interface/wireless").get() or []
+                    except Exception:
+                        fetched_wl = []
+                    wl_list = fetched_wl
+                    iface_ssid, iface_band = _extract_wireless_meta(wl_list)
+                    with _WIRELESS_META_LOCK:
+                        _WIRELESS_META_CACHE[dev_id] = {
+                            "ts": time.time(),
+                            "wl_list": wl_list,
+                            "iface_ssid": iface_ssid,
+                            "iface_band": iface_band,
+                        }
+
+                # Cek link ethernet 100M/10M hanya bila alert Telegram ethernet aktif
+                if need_eth:
+                    try:
+                        eth_res = api.get_resource("/interface/ethernet").get() or []
+                        for eth in eth_res:
+                            speed = str(eth.get("speed", "")).lower()
+                            name = eth.get("name", "")
+                            running = eth.get("running") == "true" or eth.get("running") is True
+                            if running and ("100m" in speed or "10m" in speed):
+                                ethernet_downgraded.append(f"{name} ({speed})")
                     except Exception:
                         pass
+            break
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {e}"
+            if attempt == 0 and attempts > 1:
+                time.sleep(1.0)
+        finally:
+            if pool is not None:
+                try:
+                    pool.disconnect()
+                except Exception:
+                    pass
 
-            return {
-                **sanitized,
-                "online": online,
-                "status": "online" if online else "offline",
-                "cpu_load": cpu_load,
-                "uptime": uptime,
-                "version": version,
-                "board": board,
-                "clients_count": clients_count,
-            }
+    if not api_online:
+        # Fallback: konfirmasi port TCP 8728 terbuka untuk status dashboard meski auth gagal
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(0.6)
+            s.connect((host, port))
+            s.close()
+            online = True
+            uptime = "Online (TCP 8728)"
+        except Exception:
+            online = False
+            uptime = "Offline"
 
-        with ThreadPoolExecutor(max_workers=30) as pool:
-            probed = list(pool.map(check_dev, devs))
+    return {
+        "device": d,
+        "fleet_entry": {
+            **sanitized,
+            "online": online,
+            "status": "online" if online else "offline",
+            "cpu_load": cpu_load,
+            "uptime": uptime,
+            "version": version,
+            "board": board,
+            "clients_count": clients_count,
+        },
+        "reg_list": reg_list,
+        "wl_list": wl_list,
+        "iface_ssid": iface_ssid,
+        "iface_band": iface_band,
+        "tg_probe": {
+            "is_online": api_online,
+            "cpu_load": cpu_load,
+            "ethernet_downgraded": ethernet_downgraded,
+            "error": last_err,
+        },
+        "meta_hit": meta_hit,
+    }
 
+
+def collect_unified_fleet_snapshot(
+    include_roaming: bool = True,
+    include_telegram: bool = False,
+    include_rf_samples: bool = False,
+) -> dict:
+    """Single-pass collector: 1 koneksi per AP untuk Dashboard, Telemetry, Roaming, Telegram, dan RF Sampler."""
+    global LAST_TELEMETRY_RECORD, _LAST_RF_SAMPLE_TS
+    t0 = time.time()
+    with FLEET_LOCK:
+        devs = load_devices()
+        if not devs:
+            FLEET_CACHE["last_probe"] = time.time()
+            FLEET_CACHE["devices"] = []
+            return {"fleet": FLEET_CACHE, "roaming": {"status": "ok", "total_seen": 0, "new_clients": 0, "roams_detected": 0}, "rf_samples": 0}
+
+        tg_cfg = load_telegram_config() if include_telegram else {}
+        tg_active = bool(
+            include_telegram
+            and tg_cfg.get("enabled")
+            and tg_cfg.get("bot_token")
+            and tg_cfg.get("chat_id")
+        )
+        need_eth = bool(tg_active and tg_cfg.get("notify_on_ethernet_downgrade"))
+
+        max_w = min(24, max(1, len(devs)))
+        with ThreadPoolExecutor(max_workers=max_w) as pool:
+            raw_results = list(
+                pool.map(
+                    lambda dev: _probe_single_device_unified(dev, need_eth=need_eth, retry_on_fail=tg_active),
+                    devs,
+                )
+            )
+
+        probed = [r["fleet_entry"] for r in raw_results]
         online_devs = [d for d in probed if d.get("online")]
         online_count = len(online_devs)
         offline_count = len(probed) - online_count
@@ -1493,7 +1707,8 @@ def probe_fleet() -> dict:
         zero_client_aps = sum(1 for c in client_vals if c == 0)
         overload_aps = sum(1 for c in client_vals if c >= 35)
 
-        FLEET_CACHE["last_probe"] = time.time()
+        now_ts = time.time()
+        FLEET_CACHE["last_probe"] = now_ts
         FLEET_CACHE["devices"] = probed
         FLEET_CACHE["summary"] = {
             "total": len(probed),
@@ -1507,18 +1722,59 @@ def probe_fleet() -> dict:
             "overload_aps": overload_aps,
         }
 
-        # Save snapshot to SQLite once every 60s
-        if time.time() - LAST_TELEMETRY_RECORD > 60:
+        # Simpan snapshot telemetry ke SQLite sekali setiap 60 detik
+        if now_ts - LAST_TELEMETRY_RECORD > 60:
             db_record_fleet_telemetry(probed)
-            LAST_TELEMETRY_RECORD = time.time()
+            LAST_TELEMETRY_RECORD = now_ts
 
-        return FLEET_CACHE
+        # Update statistik cache & durasi sweep
+        _UNIFIED_STATS["sweeps"] += 1
+        _UNIFIED_STATS["last_sweep_ts"] = now_ts
+        _UNIFIED_STATS["last_sweep_sec"] = round(now_ts - t0, 2)
+        _UNIFIED_STATS["meta_cache_hits"] += sum(1 for r in raw_results if r.get("meta_hit"))
+        _UNIFIED_STATS["meta_cache_misses"] += sum(1 for r in raw_results if not r.get("meta_hit"))
+
+    # Proses roaming, alert Telegram, dan RF samples di luar FLEET_LOCK supaya API fleet tidak terblokir
+    roaming_res = {"status": "ok", "total_seen": 0, "new_clients": 0, "roams_detected": 0}
+    if include_roaming:
+        try:
+            roaming_tuples = [
+                (r["device"], r["reg_list"], r["iface_ssid"], r["iface_band"])
+                for r in raw_results
+            ]
+            roaming_res = _record_fleet_clients_from_results(roaming_tuples)
+        except Exception as e:
+            _UNIFIED_STATS["last_error"] = f"roaming: {type(e).__name__}: {e}"
+
+    if tg_active:
+        try:
+            eval_ts = time.time()
+            for r in raw_results:
+                _evaluate_device_telegram_alert(r["device"], r["tg_probe"], tg_cfg, eval_ts)
+        except Exception as e:
+            _UNIFIED_STATS["last_error"] = f"telegram: {type(e).__name__}: {e}"
+
+    rf_count = 0
+    if include_rf_samples:
+        try:
+            rf_count = _record_rf_samples_from_unified(raw_results)
+            _LAST_RF_SAMPLE_TS = time.time()
+        except Exception as e:
+            _UNIFIED_STATS["last_error"] = f"rf_samples: {type(e).__name__}: {e}"
+
+    return {"fleet": FLEET_CACHE, "roaming": roaming_res, "rf_samples": rf_count}
+
+
+def probe_fleet() -> dict:
+    collect_unified_fleet_snapshot(include_roaming=True, include_telegram=False, include_rf_samples=False)
+    return FLEET_CACHE
 
 
 @app.get("/api/devices/fleet")
 @app.get("/api/fleet")
 def get_fleet_status():
-    if time.time() - FLEET_CACHE["last_probe"] > 15 or not FLEET_CACHE["devices"]:
+    # Unified collector menyegarkan FLEET_CACHE otomatis tiap ~30 detik; jangan memicu login ekstra saat fresh.
+    if time.time() - FLEET_CACHE["last_probe"] > 45 or not FLEET_CACHE["devices"]:
         probe_fleet()
     return {
         "ok": True,
@@ -1546,19 +1802,39 @@ def list_devices():
     return {"ok": True, "devices": [sanitize_device(d) for d in devs]}
 
 
+def _ensure_unique_host(devs: list[dict], host: str, port: int, exclude_id: str | None = None):
+    """Tolak host:port ganda agar AP fisik tidak terdaftar dua kali."""
+    host_l = host.lower()
+    for existing in devs:
+        if exclude_id is not None and existing.get("id") == exclude_id:
+            continue
+        if (
+            existing.get("host", "").strip().lower() == host_l
+            and int(existing.get("port", 8728)) == port
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Perangkat dengan host {host}:{port} sudah terdaftar ({existing.get('name', existing.get('id'))})",
+            )
+
+
 @app.post("/api/devices")
 def add_device(data: DeviceCreate):
     devs = load_devices()
+    host_norm = data.host.strip()
+    port_norm = int(data.port)
+    _ensure_unique_host(devs, host_norm, port_norm)
+
     dev_name = (data.name or "").strip()
     if not dev_name:
         # Probe router live to pull real identity and board model
-        probe = test_connection_helper(data.host.strip(), data.port, data.user.strip(), data.pass_)
+        probe = test_connection_helper(host_norm, port_norm, data.user.strip(), data.pass_)
         if probe.get("ok") and probe.get("identity"):
             ident = probe["identity"]
             board = probe.get("board")
             dev_name = f"{ident} ({board})" if board and board not in ("MikroTik", "x86", "Unknown") else ident
         else:
-            dev_name = f"MikroTik-{data.host.strip()}"
+            dev_name = f"MikroTik-{host_norm}"
 
     slug = (data.id or re.sub(r"[^a-z0-9]+", "-", dev_name.lower())).strip("-")
     if not slug:
@@ -1579,8 +1855,8 @@ def add_device(data: DeviceCreate):
     new_dev = {
         "id": final_slug,
         "name": dev_name,
-        "host": data.host.strip(),
-        "port": int(data.port),
+        "host": host_norm,
+        "port": port_norm,
         "user": data.user.strip(),
         "pass": data.pass_,
         "group": data.group.strip() or "Default",
@@ -1602,12 +1878,16 @@ def update_device(device_id: str, data: DeviceUpdate):
     if not target:
         raise HTTPException(status_code=404, detail="Perangkat tidak ditemukan")
 
+    next_host = data.host.strip() if data.host is not None else target.get("host", "").strip()
+    next_port = int(data.port) if data.port is not None else int(target.get("port", 8728))
+    _ensure_unique_host(devs, next_host, next_port, exclude_id=device_id)
+
     if data.name is not None:
         target["name"] = data.name.strip()
     if data.host is not None:
-        target["host"] = data.host.strip()
+        target["host"] = next_host
     if data.port is not None:
-        target["port"] = int(data.port)
+        target["port"] = next_port
     if data.user is not None:
         target["user"] = data.user.strip()
     if data.pass_ is not None:
@@ -2435,55 +2715,8 @@ def refresh_client_identities() -> int:
         return 0
 
 
-def probe_fleet_clients_and_record():
-    """Probe all APs for wireless clients and record presence / roaming events."""
-    devs = load_devices()
-    if not devs:
-        return {"status": "ok", "total_online": 0, "roams": 0}
-
-    def _probe_dev(d):
-        try:
-            pool = routeros_api.RouterOsApiPool(
-                d["host"],
-                username=d.get("user", "API"),
-                password=d.get("pass", ""),
-                port=int(d.get("port", 8728)),
-                plaintext_login=True,
-            )
-            pool.set_timeout(1.8)
-            api = pool.get_api()
-            wl_list = api.get_resource("/interface/wireless").get()
-            res = api.get_resource("/interface/wireless/registration-table").get()
-            pool.disconnect()
-            master_bands: dict[str, str] = {}
-            iface_ssid: dict[str, str] = {}
-            iface_band: dict[str, str] = {}
-            for w in wl_list or []:
-                wn = w.get("name") or ""
-                if not wn:
-                    continue
-                iface_ssid[wn] = (w.get("ssid") or "").strip()
-                m_if = w.get("master-interface") or ""
-                if not m_if or m_if == "none":
-                    b_raw = (w.get("band") or "").lower()
-                    b_lbl = "5 GHz" if ("5ghz" in b_raw or "wlan2" in wn.lower()) else "2.4 GHz"
-                    master_bands[wn] = b_lbl
-                    iface_band[wn] = b_lbl
-            for w in wl_list or []:
-                wn = w.get("name") or ""
-                m_if = w.get("master-interface") or ""
-                if wn and m_if and m_if != "none":
-                    iface_band[wn] = master_bands.get(
-                        m_if,
-                        "5 GHz" if ("wlan2" in m_if.lower() or "5g" in wn.lower()) else "2.4 GHz",
-                    )
-            return (d, res, iface_ssid, iface_band)
-        except Exception:
-            return (d, None, {}, {})
-
-    with ThreadPoolExecutor(max_workers=30) as ex:
-        results = list(ex.map(_probe_dev, devs))
-
+def _record_fleet_clients_from_results(results: list[tuple]) -> dict:
+    """Record client presence & roaming events from already-fetched registration tables."""
     now = time.time()
     now_str = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -2651,12 +2884,9 @@ def probe_fleet_clients_and_record():
         except Exception as ex:
             print(f"Error in probe_fleet_clients_and_record: {ex}")
 
-    # Enrich identities from the network itself (reverse DNS / NetBIOS). Runs
-    # after the DB write so a slow DNS server never delays presence updates.
-    try:
-        sweep_client_hostnames()
-    except Exception as ex:
-        print(f"Hostname sweep error: {ex}")
+    # Enrich identities from the network itself (reverse DNS / NetBIOS) secara asinkron
+    # dan di-throttle tiap 3 menit supaya tidak memblokir Unified Collector atau endpoint API.
+    _trigger_hostname_sweep_async()
 
     return {
         "status": "ok",
@@ -2666,18 +2896,38 @@ def probe_fleet_clients_and_record():
     }
 
 
-def client_roaming_tracker_thread():
-    time.sleep(3)
-    while True:
+_HOSTNAME_SWEEP_LOCK = threading.Lock()
+_LAST_HOSTNAME_SWEEP_TS = 0.0
+
+
+def _trigger_hostname_sweep_async(min_interval_sec: float = 180.0):
+    global _LAST_HOSTNAME_SWEEP_TS
+    now_ts = time.time()
+    if (now_ts - _LAST_HOSTNAME_SWEEP_TS) < min_interval_sec:
+        return
+    if not _HOSTNAME_SWEEP_LOCK.acquire(blocking=False):
+        return
+    _LAST_HOSTNAME_SWEEP_TS = now_ts
+
+    def _run():
         try:
-            probe_fleet_clients_and_record()
-        except Exception as e:
-            print(f"Roaming tracker error: {e}")
-        time.sleep(25)
+            sweep_client_hostnames()
+        except Exception as ex:
+            print(f"Hostname sweep error: {ex}")
+        finally:
+            _HOSTNAME_SWEEP_LOCK.release()
+
+    threading.Thread(target=_run, daemon=True, name="HostnameSweep").start()
 
 
-_roam_thread = threading.Thread(target=client_roaming_tracker_thread, daemon=True, name="ClientRoamingTracker")
-_roam_thread.start()
+def probe_fleet_clients_and_record():
+    """Probe all APs via the Unified Collector and return client/roaming summary."""
+    snap = collect_unified_fleet_snapshot(include_roaming=True, include_telegram=False, include_rf_samples=False)
+    return snap.get("roaming", {"status": "ok", "total_seen": 0, "new_clients": 0, "roams_detected": 0})
+
+
+# Standalone ClientRoamingTracker thread digantikan oleh UnifiedFleetCollector
+# supaya tidak membuka koneksi API ganda ke setiap AP.
 
 
 @app.get("/api/clients/locator")
@@ -3597,9 +3847,144 @@ def save_ai_config(cfg: dict):
     with open(AI_CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
 
+_AGY_MODELS_CACHE: dict = {"ts": 0.0, "models": []}
+_AGY_MODELS_LOCK = threading.Lock()
+_AGY_MODELS_TTL_SEC = 600.0
+
+
+def _find_agy_cli() -> str | None:
+    """Cari binary resmi Antigravity CLI (`agy`) di PATH atau lokasi instalasi standar."""
+    env_bin = (os.getenv("AGY_BIN") or "").strip()
+    if env_bin and Path(env_bin).exists():
+        return env_bin
+    found = shutil.which("agy")
+    if found:
+        return found
+    default_win = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+    if default_win.exists():
+        return str(default_win)
+    return None
+
+
+def _subprocess_no_window_kwargs() -> dict:
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
+def list_agy_models(force: bool = False) -> list[dict]:
+    """Ambil daftar model resmi Antigravity lewat `agy models` (cached 10 menit)."""
+    now = time.time()
+    with _AGY_MODELS_LOCK:
+        if not force and _AGY_MODELS_CACHE["models"] and (now - _AGY_MODELS_CACHE["ts"]) < _AGY_MODELS_TTL_SEC:
+            return list(_AGY_MODELS_CACHE["models"])
+
+    agy_bin = _find_agy_cli()
+    if not agy_bin:
+        return []
+
+    models: list[dict] = []
+    try:
+        proc = subprocess.run(
+            [agy_bin, "models"],
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            **_subprocess_no_window_kwargs(),
+        )
+        if proc.returncode == 0:
+            for line in (proc.stdout or "").splitlines():
+                if "\t" not in line:
+                    continue
+                raw_id, label = line.split("\t", 1)
+                raw_id = raw_id.strip()
+                label = label.strip()
+                if raw_id:
+                    models.append({
+                        "id": f"agy/{raw_id}",
+                        "raw_id": raw_id,
+                        "name": label or raw_id,
+                    })
+    except Exception as e:
+        print(f"[AI] Failed listing agy models: {e}")
+
+    if models:
+        with _AGY_MODELS_LOCK:
+            _AGY_MODELS_CACHE["ts"] = time.time()
+            _AGY_MODELS_CACHE["models"] = list(models)
+    return models
+
+
+def call_agy_chat(
+    system_prompt: str,
+    user_message: str,
+    model_name: str,
+    timeout_sec: int = 75,
+) -> tuple[str | None, str | None]:
+    """Panggil model Antigravity lewat jalur resmi `agy -p` secara non-interaktif."""
+    agy_bin = _find_agy_cli()
+    if not agy_bin:
+        return None, "Antigravity CLI (agy) tidak ditemukan di sistem"
+
+    raw_model = model_name.split("/", 1)[1].strip() if "/" in model_name else model_name.strip()
+    if not raw_model:
+        raw_model = "gemini-4-carbon-low"
+
+    combined = (
+        "INSTRUKSI EKSEKUSI: Jawab langsung sebagai teks murni (tanpa memanggil tool, "
+        "tanpa membaca/mengedit file, dan tanpa menjalankan perintah terminal).\n\n"
+        f"[SYSTEM]\n{system_prompt}\n\n[USER]\n{user_message}"
+    )
+    # Jaga agar argumen CLI aman di bawah batas CreateProcessW Windows (32.767 karakter)
+    if len(combined) > 28000:
+        combined = combined[:27900] + "\n...[terpotong karena batas panjang prompt CLI]"
+
+    cmd = [
+        agy_bin,
+        "--model", raw_model,
+        "--output-format", "text",
+        "--disable-slash-commands",
+        "--print-timeout", f"{int(timeout_sec)}s",
+        "-p", combined,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec + 15,
+            **_subprocess_no_window_kwargs(),
+        )
+        out = (proc.stdout or "").strip()
+        if proc.returncode == 0 and out:
+            return out, None
+        err = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
+        return None, err[:300]
+    except subprocess.TimeoutExpired:
+        return None, f"timeout setelah {timeout_sec}s"
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
 def call_omniroute_chat(system_prompt: str, user_message: str, model: str | None = None) -> tuple[str | None, str, str]:
     cfg = load_ai_config()
     model_name = (model or cfg.get("model") or "auto/best-chat").strip()
+
+    # Jalur resmi Antigravity CLI untuk model dengan prefix agy/
+    if model_name.lower().startswith("agy/"):
+        raw_model = model_name.split("/", 1)[1].strip()
+        content, err = call_agy_chat(system_prompt, user_message, model_name, timeout_sec=75)
+        if content:
+            return content, f"Antigravity ({raw_model})", model_name
+        print(f"[AI] Antigravity CLI failed ({model_name}): {err}")
+        return None, "Local Expert Fallback", model_name
+
     base_url = cfg.get("base_url", "https://api.example.com/v1").rstrip("/")
     api_key = cfg.get("api_key") or DEFAULT_AI_CONFIG["api_key"]
     endpoint = f"{base_url}/chat/completions"
@@ -3650,19 +4035,31 @@ def api_ai_models():
     cfg = load_ai_config()
     base_url = cfg.get("base_url", "https://api.example.com/v1").rstrip("/")
     api_key = cfg.get("api_key") or DEFAULT_AI_CONFIG["api_key"]
-    
-    popular_presets = [
-        {"id": "MiMo", "name": "MiMo (Default Lokal)", "desc": "Model cepat & hemat, cocok untuk konsultasi harian NOC"},
+
+    agy_models = list_agy_models()
+    agy_by_raw = {m["raw_id"]: m for m in agy_models}
+
+    popular_presets = []
+    # Prioritaskan preset resmi Antigravity Gemini yang benar-benar tersedia di akun agy lokal
+    agy_featured = [
+        ("gemini-4-carbon-low", "Antigravity · Gemini cepat & hemat kuota untuk chat NOC harian"),
+        ("gemini-4-neon-high", "Antigravity · Penalaran mendalam untuk troubleshooting & RRM"),
+        ("gemini-4-hydrogen-high", "Antigravity · Analisis arsitektur & optimasi kompleks"),
+    ]
+    for raw_id, desc in agy_featured:
+        if raw_id in agy_by_raw:
+            m = agy_by_raw[raw_id]
+            popular_presets.append({"id": m["id"], "name": f"Antigravity · {m['name']}", "desc": desc})
+
+    popular_presets.extend([
+        {"id": "MiMo", "name": "MiMo (Default Lokal)", "desc": "Model cepat & hemat via OmniRoute untuk konsultasi harian NOC"},
         {"id": "auto/best-chat", "name": "Auto / Best Chat", "desc": "Router cerdas otomatis memilih model terbaik"},
         {"id": "auto/best-reasoning", "name": "Auto / Best Reasoning", "desc": "Penalaran mendalam untuk troubleshooting kompleks"},
         {"id": "auto/best-coding", "name": "Auto / Best Coding", "desc": "Optimal untuk scripting & sintaks CLI MikroTik"},
         {"id": "auto/best-fast", "name": "Auto / Best Fast", "desc": "Respon paling kilat, hemat kuota"},
-        {"id": "antigravity/claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "desc": "Analisis jaringan dan diagnostik terstruktur"},
-        {"id": "antigravity/claude-opus-4-6-thinking", "name": "Claude Opus 4.6 (Thinking)", "desc": "Reasoning kelas berat untuk kasus rumit"},
-        {"id": "antigravity/gemini-3.8-flash", "name": "Gemini 3.8 Flash", "desc": "Generasi multimodal dan jaringan cepat"},
         {"id": "auto/deepseek", "name": "DeepSeek", "desc": "Penalaran matematika & routing mendalam"},
-    ]
-    
+    ])
+
     upstream_models = []
     try:
         req = urllib.request.Request(
@@ -3678,12 +4075,16 @@ def api_ai_models():
             upstream_models.sort()
     except Exception as e:
         print(f"[AI] Failed fetching upstream models list: {e}")
-        
+
+    agy_ids = [m["id"] for m in agy_models]
+    combined_models = agy_ids + [m for m in upstream_models if m not in agy_ids]
+
     return {
         "status": "ok",
         "current_model": cfg.get("model", "MiMo"),
         "popular_presets": popular_presets,
-        "available_models": upstream_models if upstream_models else [p["id"] for p in popular_presets]
+        "available_models": combined_models if combined_models else [p["id"] for p in popular_presets],
+        "antigravity_cli_available": bool(agy_models),
     }
 
 @app.get("/api/ai/config")
@@ -5492,9 +5893,8 @@ def telegram_alert_monitor_thread():
             interval = 30
         time.sleep(interval)
 
-# Start background monitor thread on process load
-_tg_thread = threading.Thread(target=telegram_alert_monitor_thread, daemon=True, name="TelegramAlertMonitor")
-_tg_thread.start()
+# Standalone TelegramAlertMonitor thread digantikan oleh UnifiedFleetCollector
+# (menjalankan _evaluate_device_telegram_alert dari 1 sesi API yang sama).
 
 
 @app.get("/health", response_class=PlainTextResponse)
@@ -5583,6 +5983,7 @@ def init_rrm_db():
             )
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_rf_samples_dev ON rf_samples (device_id, ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_rf_samples_ts ON rf_samples (ts)")
         c.execute("""
             CREATE TABLE IF NOT EXISTS rrm_runs (
                 id TEXT PRIMARY KEY, ts REAL, mode TEXT, status TEXT,
@@ -5649,7 +6050,6 @@ def db_rf_samples_insert(rows: list[tuple]):
                 INSERT INTO rf_samples (ts, device_id, interface, band, mac, rssi, snr, tx_ccq, retry_pct, noise_dbm)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, rows)
-            conn.execute("DELETE FROM rf_samples WHERE ts < ?", (time.time() - 30 * 86400,))
             conn.commit()
             conn.close()
         except Exception:
@@ -6367,32 +6767,44 @@ def plan_rrm_via_omniroute(
 
     parsed = None
     last_err = None
-    for attempt in range(1, 3):
-        try:
-            req = urllib.request.Request(
-                endpoint,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Content-Type": "application/json",
-                },
-                data=json.dumps(payload).encode("utf-8"),
-            )
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-                msg_obj = (body.get("choices") or [{}])[0].get("message") or {}
-                content = msg_obj.get("content") or ""
-                parsed = _extract_json_object(content)
-                if parsed is None and msg_obj.get("reasoning_content"):
-                    parsed = _extract_json_object(msg_obj.get("reasoning_content") or "")
-                if parsed is not None:
-                    break
-                preview = (content or "").replace("\n", " ")[:180]
-                print(f"[RRM-OmniRoute] attempt {attempt}/2 invalid JSON ({model_name}): {preview!r}")
-                last_err = "respons OmniRoute bukan JSON valid"
-        except Exception as e:
-            last_err = f"{type(e).__name__}: {e}"
-            print(f"[RRM-OmniRoute] attempt {attempt}/2 failed ({model_name}): {e}")
+    if model_name.lower().startswith("agy/"):
+        content, err = call_agy_chat(system_prompt, user_msg, model_name, timeout_sec=90)
+        if content:
+            parsed = _extract_json_object(content)
+            if parsed is None:
+                preview = content.replace("\n", " ")[:180]
+                print(f"[RRM-Antigravity] invalid JSON ({model_name}): {preview!r}")
+                last_err = "respons Antigravity bukan JSON valid"
+        else:
+            last_err = err or "Antigravity CLI gagal merespons"
+            print(f"[RRM-Antigravity] failed ({model_name}): {last_err}")
+    else:
+        for attempt in range(1, 3):
+            try:
+                req = urllib.request.Request(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                        "Content-Type": "application/json",
+                    },
+                    data=json.dumps(payload).encode("utf-8"),
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    msg_obj = (body.get("choices") or [{}])[0].get("message") or {}
+                    content = msg_obj.get("content") or ""
+                    parsed = _extract_json_object(content)
+                    if parsed is None and msg_obj.get("reasoning_content"):
+                        parsed = _extract_json_object(msg_obj.get("reasoning_content") or "")
+                    if parsed is not None:
+                        break
+                    preview = (content or "").replace("\n", " ")[:180]
+                    print(f"[RRM-OmniRoute] attempt {attempt}/2 invalid JSON ({model_name}): {preview!r}")
+                    last_err = "respons OmniRoute bukan JSON valid"
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e}"
+                print(f"[RRM-OmniRoute] attempt {attempt}/2 failed ({model_name}): {e}")
 
     base_dca = base_plan.get("dca") or {}
     rrm_changes = [
@@ -7565,7 +7977,80 @@ def _run_lightweight_roam_pass(cfg: dict | None = None, dry_run: bool = False) -
     }
 
 
+def _record_rf_samples_from_unified(raw_results: list[dict]) -> int:
+    """Catat RF samples dari snapshot Unified Collector tanpa login ulang ke AP."""
+    ts = time.time()
+    rows: list[tuple] = []
+    for item in raw_results:
+        dev = item.get("device") or {}
+        reg = item.get("reg_list") or []
+        if not reg:
+            continue
+        ifaces = {i.get("name"): i for i in (item.get("wl_list") or []) if i.get("name")}
+        for c in reg:
+            rssi = _sig_dbm(c.get("signal-strength"))
+            if rssi is None:
+                continue
+            try:
+                snr = float(c.get("signal-to-noise") or 0)
+            except (TypeError, ValueError):
+                snr = 0.0
+            try:
+                ccq = float(c.get("tx-ccq") or 0)
+            except (TypeError, ValueError):
+                ccq = 0.0
+            try:
+                tx_frames = float(str(c.get("frames", "0,0")).split(",")[1])
+                timed_out = float(c.get("tx-frames-timed-out") or 0)
+                retry_pct = (100.0 * timed_out / tx_frames) if tx_frames > 0 else 0.0
+            except (TypeError, ValueError, IndexError):
+                retry_pct = 0.0
+            iface = ifaces.get(c.get("interface"), {})
+            rows.append((
+                ts, dev.get("id"), c.get("interface"), _band_of(iface), c.get("mac-address"),
+                rssi, snr, ccq, round(retry_pct, 2), rssi - snr
+            ))
+    if rows:
+        db_rf_samples_insert(rows)
+    return len(rows)
+
+
+def _unified_fleet_collector_loop():
+    """Satu loop terpadu untuk Dashboard Fleet, Telemetry, Roaming, Telegram Alert, RF Sampler, dan Retensi DB."""
+    global _LAST_DB_PRUNE_TS
+    time.sleep(3)
+    first_prune_done = False
+    while True:
+        try:
+            tg_cfg = load_telegram_config()
+            rrm_cfg = load_rrm_cfg()
+            sample_int_sec = max(60, int(rrm_cfg.get("sample_interval_min", 5) or 5) * 60)
+            due_rf = (time.time() - _LAST_RF_SAMPLE_TS) >= sample_int_sec
+
+            collect_unified_fleet_snapshot(
+                include_roaming=True,
+                include_telegram=bool(tg_cfg.get("enabled")),
+                include_rf_samples=due_rf,
+            )
+
+            # Jalankan pembersihan retensi SQLite sekali setelah sweep awal, lalu tiap 6 jam
+            now_ts = time.time()
+            if (not first_prune_done) or (now_ts - _LAST_DB_PRUNE_TS) >= NOC_DB_PRUNE_INTERVAL_SEC:
+                _UNIFIED_STATS["last_prune"] = db_prune_history(allow_vacuum=True)
+                first_prune_done = True
+
+            interval = max(15, int(tg_cfg.get("check_interval_sec", 30) or 30))
+        except Exception as e:
+            _UNIFIED_STATS["last_error"] = f"loop: {type(e).__name__}: {e}"
+            interval = 30
+        time.sleep(interval)
+
+
+_LAST_ROAM_EXPIRE_TS = 0.0
+
+
 def _rrm_auto_loop():
+    global _LAST_ROAM_EXPIRE_TS
     while True:
         cfg = load_rrm_cfg()
         try:
@@ -7603,7 +8088,10 @@ def _rrm_auto_loop():
         except Exception as e:
             _AUTO_ROAM_STATE["last_error"] = f"{type(e).__name__}: {e}"
         try:
-            _roam_expire()   # jaring pengaman: entry RRM-roam-* lewat masa berlaku dicabut
+            # Cek kedaluwarsa entry RRM-roam-* tiap 3 menit (TTL entry 10 menit), bukan tiap 30 detik.
+            if (time.time() - _LAST_ROAM_EXPIRE_TS) >= 180:
+                _roam_expire()
+                _LAST_ROAM_EXPIRE_TS = time.time()
         except Exception:
             pass
         time.sleep(30)
@@ -7621,7 +8109,7 @@ def _client_count() -> int:
 
 
 init_rrm_db()
-threading.Thread(target=_rf_sampler_loop, daemon=True, name="rf-sampler").start()
+threading.Thread(target=_unified_fleet_collector_loop, daemon=True, name="UnifiedFleetCollector").start()
 threading.Thread(target=_rrm_auto_loop, daemon=True, name="rrm-auto").start()
 
 

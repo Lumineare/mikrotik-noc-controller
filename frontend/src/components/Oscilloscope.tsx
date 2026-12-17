@@ -59,8 +59,8 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
-      // Draw grid lines
-      ctx.strokeStyle = '#e2e8f0';
+      // Draw clean light grid lines
+      ctx.strokeStyle = '#e5e9f2';
       ctx.lineWidth = 1;
 
       // Horizontal grid lines
@@ -131,20 +131,20 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
         ctx.restore();
       };
 
-      // Gradient for RX (Cobalt Blue)
+      // Gradient for RX (Blue)
       const gradRx = ctx.createLinearGradient(0, 0, 0, h);
-      gradRx.addColorStop(0, 'rgba(37, 99, 235, 0.25)');
-      gradRx.addColorStop(1, 'rgba(37, 99, 235, 0.0)');
+      gradRx.addColorStop(0, 'rgba(37, 116, 219, 0.22)');
+      gradRx.addColorStop(1, 'rgba(37, 116, 219, 0.0)');
 
-      // Gradient for TX (Forest Emerald)
+      // Gradient for TX (Emerald)
       const gradTx = ctx.createLinearGradient(0, 0, 0, h);
-      gradTx.addColorStop(0, 'rgba(5, 150, 105, 0.25)');
-      gradTx.addColorStop(1, 'rgba(5, 150, 105, 0.0)');
+      gradTx.addColorStop(0, 'rgba(14, 159, 119, 0.22)');
+      gradTx.addColorStop(1, 'rgba(14, 159, 119, 0.0)');
 
       // Draw RX
-      drawWave(hist.map((p) => p.rx), '#2563eb', '#2563eb', gradRx);
+      drawWave(hist.map((p) => p.rx), '#2574db', '#2574db', gradRx);
       // Draw TX
-      drawWave(hist.map((p) => p.tx), '#059669', '#059669', gradTx);
+      drawWave(hist.map((p) => p.tx), '#0e9f77', '#0e9f77', gradTx);
 
       animId = requestAnimationFrame(render);
     };
@@ -169,16 +169,16 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
   }, []);
 
   return (
-    <div className="relative bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-sm p-4">
+    <div className="relative my-card overflow-hidden p-4 sm:p-5">
       {/* Oscilloscope Header */}
-      <div className="flex items-center justify-between gap-3 mb-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-blue-600 animate-pulse" />
-          <span className="font-mono text-xs font-bold text-slate-900">
+          <Activity className="w-4 h-4 text-[#2574db] animate-pulse" />
+          <span className="font-mono text-xs font-bold text-[#11141c]">
             Real-Time Bandwidth Oscilloscope
           </span>
           {deviceName && (
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
+            <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-[#e8f2fe] text-[#2574db] font-semibold">
               {deviceName}
             </span>
           )}
@@ -187,25 +187,25 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
         {/* Live Gauges Summary */}
         <div className="flex items-center gap-4 text-xs font-mono">
           <div className="flex items-center gap-1.5">
-            <ArrowDownCircle className="w-3.5 h-3.5 text-blue-600" />
-            <span className="text-slate-500 font-medium">RX:</span>
-            <span className="font-bold text-blue-600">{formatBps(rxBps)}</span>
-            <span className="text-[10px] text-slate-400 font-medium">(Peak: {formatBps(peakRxDisplay)})</span>
+            <ArrowDownCircle className="w-3.5 h-3.5 text-[#2574db]" />
+            <span className="text-[#646d7e] font-medium">RX:</span>
+            <span className="font-bold text-[#2574db]">{formatBps(rxBps)}</span>
+            <span className="text-[10px] text-[#8b95a7] font-medium">(Peak: {formatBps(peakRxDisplay)})</span>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <ArrowUpCircle className="w-3.5 h-3.5 text-emerald-600" />
-            <span className="text-slate-500 font-medium">TX:</span>
-            <span className="font-bold text-emerald-600">{formatBps(txBps)}</span>
-            <span className="text-[10px] text-slate-400 font-medium">(Peak: {formatBps(peakTxDisplay)})</span>
+            <ArrowUpCircle className="w-3.5 h-3.5 text-[#0e9f77]" />
+            <span className="text-[#646d7e] font-medium">TX:</span>
+            <span className="font-bold text-[#0e9f77]">{formatBps(txBps)}</span>
+            <span className="text-[10px] text-[#8b95a7] font-medium">(Peak: {formatBps(peakTxDisplay)})</span>
           </div>
         </div>
       </div>
 
       {/* Canvas Display */}
-      <div ref={containerRef} className="relative w-full h-[140px] bg-slate-50 rounded-xl border border-slate-200 overflow-hidden">
+      <div ref={containerRef} className="relative w-full h-[140px] bg-[#f7f9fc] rounded-2xl border border-[#e5e9f2] overflow-hidden">
         <canvas ref={canvasRef} className="w-full h-full block" />
-        <div className="absolute top-2 left-2.5 pointer-events-none text-[9px] font-mono text-slate-500 uppercase tracking-wider font-semibold">
+        <div className="absolute top-2 left-3 pointer-events-none text-[9px] font-mono text-[#646d7e] uppercase tracking-wider font-semibold">
           Traffic Oscilloscope · 60s Rolling Buffer
         </div>
       </div>

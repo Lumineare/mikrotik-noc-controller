@@ -19,7 +19,17 @@ import { OptimizeWizard } from './components/tabs/OptimizeWizard';
 import { FleetWifiSyncModal } from './components/FleetWifiSyncModal';
 import { FleetRfDistanceModal } from './components/FleetRfDistanceModal';
 import { FleetMinRssiModal } from './components/FleetMinRssiModal';
-import { Activity, RefreshCw, X } from 'lucide-react';
+import {
+  Activity,
+  RefreshCw,
+  X,
+  Home,
+  MapPin,
+  Footprints,
+  Server,
+  Wrench,
+  Send,
+} from 'lucide-react';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -411,9 +421,11 @@ export default function App() {
 
   if (isCheckingAuth) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center space-y-4 font-mono text-blue-600">
-        <Activity className="w-10 h-10 animate-pulse text-blue-600" />
-        <div className="text-xs text-slate-500 font-semibold tracking-wider uppercase">
+      <div className="min-h-screen bg-[#f2f4f8] flex flex-col items-center justify-center space-y-4 font-mono text-[#3b4459]">
+        <div className="w-12 h-12 rounded-2xl bg-white border border-[#e3e7f0] flex items-center justify-center shadow-sm">
+          <Activity className="w-6 h-6 animate-pulse text-[#3b4459]" />
+        </div>
+        <div className="text-xs text-[#646d7e] font-semibold tracking-wider uppercase">
           Memverifikasi Sesi NOC RS Anwar Medika...
         </div>
       </div>
@@ -433,7 +445,7 @@ export default function App() {
   const activeFleet = fleet.length > 0 ? fleet : (devices as FleetDevice[]);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex font-sans selection:bg-blue-100 selection:text-blue-800">
+    <div className="min-h-screen bg-[#f2f4f8] text-[#11141c] flex font-sans selection:bg-[#cfd7e8] selection:text-[#11141c]">
       {/* Left Navigation & Feature Sidebar */}
       <Sidebar
         activeView={activeView}
@@ -475,7 +487,13 @@ export default function App() {
         />
 
         {/* Main Workspace Body */}
-        <main className={`flex-1 w-full mx-auto ${activeView === 'map' ? 'p-0' : 'max-w-[1720px] p-4 sm:p-5'}`}>
+        <main
+          className={`flex-1 w-full mx-auto ${
+            activeView === 'map'
+              ? 'p-0 pb-24 lg:pb-0'
+              : 'max-w-[1640px] px-4 py-4 sm:px-6 sm:py-5 pb-28 lg:pb-12'
+          }`}
+        >
           {activeView === 'fleet' ? (
             <FleetView
               fleet={activeFleet}
@@ -512,14 +530,96 @@ export default function App() {
             />
           ) : (
             <div className="py-24 text-center space-y-3 font-mono">
-              <RefreshCw className="w-8 h-8 mx-auto text-blue-600 animate-spin" />
-              <div className="text-sm text-slate-500 font-medium">
+              <RefreshCw className="w-8 h-8 mx-auto text-[#4a5568] animate-spin" />
+              <div className="text-sm text-[#646d7e] font-medium">
                 Menghubungkan socket RouterOS API port 8728 ke perangkat...
               </div>
             </div>
           )}
         </main>
       </div>
+
+      {/* Floating Bottom Pill Navigation Dock (Material You Light style on mobile/tablet) */}
+      <nav
+        aria-label="Navigasi cepat bawah"
+        className="lg:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 my-dock px-2 py-1.5 flex items-center gap-1"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveView('fleet')}
+          aria-label="Armada AP"
+          title="Armada AP"
+          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            activeView === 'fleet'
+              ? 'bg-[#cfd7e8] text-[#11141c]'
+              : 'text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c]'
+          }`}
+        >
+          <Home className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('map')}
+          aria-label="Denah & Heatmap"
+          title="Denah & Heatmap"
+          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            activeView === 'map'
+              ? 'bg-[#cfd7e8] text-[#11141c]'
+              : 'text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c]'
+          }`}
+        >
+          <MapPin className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('locator')}
+          aria-label="Pelacak Klien"
+          title="Pelacak Klien"
+          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            activeView === 'locator'
+              ? 'bg-[#cfd7e8] text-[#11141c]'
+              : 'text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c]'
+          }`}
+        >
+          <Footprints className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('device')}
+          aria-label="Detail Router"
+          title="Detail Router"
+          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            activeView === 'device'
+              ? 'bg-[#cfd7e8] text-[#11141c]'
+              : 'text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c]'
+          }`}
+        >
+          <Server className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleOpenOptimizeModal()}
+          aria-label="AI Optimize Armada"
+          title="AI Optimize Armada"
+          className="w-11 h-11 rounded-full flex items-center justify-center text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c] transition-all cursor-pointer"
+        >
+          <Wrench className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIsTelegramModalOpen(true)}
+          aria-label="Pengaturan Telegram Alert"
+          title="Telegram Alert"
+          className="w-11 h-11 rounded-full flex items-center justify-center text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c] transition-all cursor-pointer"
+        >
+          <Send className="w-5 h-5" aria-hidden="true" />
+        </button>
+      </nav>
 
       {/* Modals */}
       <CommandPalette
@@ -560,15 +660,15 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
             className="relative w-full max-w-3xl max-h-[88vh] overflow-y-auto glass-modal rounded-2xl"
           >
-            <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 glass-modal-header">
-              <span className="text-xs font-bold font-mono text-slate-800">
-                AI Optimize Armada (OmniRoute)
+            <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3.5 glass-modal-header">
+              <span className="text-sm font-extrabold text-[#11141c]">
+                AI Optimize Armada (RRM / Antigravity)
               </span>
               <button
                 type="button"
                 onClick={() => setIsOptimizeModalOpen(false)}
                 aria-label="Tutup AI Optimize"
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                className="w-8 h-8 flex items-center justify-center rounded-full text-[#646d7e] hover:text-[#11141c] hover:bg-[#eef1f6] transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>

@@ -231,150 +231,143 @@ export const DeviceWorkspace: React.FC<DeviceWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Sub-Header / Breadcrumb */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-sm">
-        <div className="flex items-center gap-3">
+      {/* Router Tonal Hero Card (Material You Light) */}
+      <div className="my-hero p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
           <button
             onClick={onBackToFleet}
-            className="p-2 bg-slate-100 hover:bg-slate-200/80 text-slate-700 hover:text-slate-900 border border-slate-300 rounded-xl text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer shadow-xs"
+            className="w-10 h-10 bg-white/80 hover:bg-white text-[#11141c] rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 shadow-xs"
             title="Kembali ke Daftar Perangkat"
+            aria-label="Kembali ke Daftar Perangkat"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline font-semibold">Perangkat</span>
           </button>
 
-          <div className="h-6 w-px bg-slate-200" />
-
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="font-bold text-base text-slate-900 font-mono flex items-center gap-2">
-                <span>{system.identity || data.device_name}</span>
-                <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
-                  Online
-                </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="font-extrabold text-lg sm:text-xl text-[#11141c] font-sans tracking-tight truncate">
+                {system.identity || data.device_name}
               </h2>
+              <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-[#e6f7f1] text-[#0b805f] font-bold">
+                Online
+              </span>
             </div>
-            <div className="text-xs font-mono text-slate-500 flex items-center gap-2 mt-0.5">
-              <span>MikroTik {system.board || system.model || system.board_name || ''}</span>
-              <span>·</span>
-              <span className="text-blue-600 font-semibold">ROS {system.version || system.routeros_version || 'v7'}</span>
-              <span>·</span>
-              <span className="flex items-center gap-1 text-slate-500">
-                <Clock className="w-3 h-3 text-slate-400" />
-                Uptime: {system.uptime || '-'}
+            <div className="text-xs font-mono text-[#3b4459] flex items-center gap-2 flex-wrap mt-1">
+              <span className="font-semibold">MikroTik {system.board || system.model || system.board_name || ''}</span>
+              <span className="opacity-40">·</span>
+              <span className="font-bold text-[#11141c]">ROS {system.version || system.routeros_version || 'v7'}</span>
+              <span className="opacity-40">·</span>
+              <span className="inline-flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" />
+                Uptime {system.uptime || '-'}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Action Buttons: Winbox Tools */}
-        <div className="flex items-center gap-2 self-end md:self-auto">
-
-          {/* AI Optimizer Quick Button */}
+        {/* Full-Pill Action Buttons */}
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={() => setActiveTab('ai')}
-            className={`p-2 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer shadow-xs ${
-              activeTab === 'ai' ? 'ring-2 ring-indigo-500 font-bold' : ''
+            className={`my-pill-dark px-4 py-2 text-xs flex items-center gap-1.5 font-sans cursor-pointer ${
+              activeTab === 'ai' ? 'ring-2 ring-[#11141c]/30' : ''
             }`}
             title="Buka AI Optimizer & Diagnostik Router"
           >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600 animate-pulse" />
-            <span className="hidden sm:inline font-bold">AI Optimize</span>
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>AI Optimize</span>
           </button>
 
-          {/* Export Compact RSC */}
           <button
             onClick={handleExportConfig}
-            className="p-2 text-slate-700 hover:text-blue-700 bg-slate-100 hover:bg-slate-200/80 border border-slate-300 rounded-xl text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer shadow-xs"
+            className="my-pill-cta px-3.5 py-2 text-xs flex items-center gap-1.5 font-sans cursor-pointer"
             title="Export Konfigurasi Compact RouterOS (/export compact)"
           >
-            <FileDown className="w-3.5 h-3.5 text-blue-600" />
-            <span className="hidden sm:inline font-medium">Export</span>
+            <FileDown className="w-3.5 h-3.5 text-[#2574db]" />
+            <span className="hidden sm:inline">Export</span>
           </button>
 
-          {/* Backup Router */}
           <button
             onClick={handleCreateBackup}
-            className="p-2 text-slate-700 hover:text-amber-700 bg-slate-100 hover:bg-slate-200/80 border border-slate-300 rounded-xl text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer shadow-xs"
+            className="my-pill-cta px-3.5 py-2 text-xs flex items-center gap-1.5 font-sans cursor-pointer"
             title="Buat File Backup Binary RouterOS (/system backup save)"
           >
-            <Database className="w-3.5 h-3.5 text-amber-600" />
-            <span className="hidden sm:inline font-medium">Backup</span>
+            <Database className="w-3.5 h-3.5 text-[#c97a12]" />
+            <span className="hidden sm:inline">Backup</span>
           </button>
 
-          {/* Change Identity Button */}
           <button
             onClick={() => {
               setNewIdent(system.identity || data.device_name || '');
               setShowIdentModal(true);
             }}
-            className="p-2 text-slate-700 hover:text-blue-700 bg-slate-100 hover:bg-slate-200/80 border border-slate-300 rounded-xl text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer shadow-xs"
+            className="my-pill-cta px-3.5 py-2 text-xs flex items-center gap-1.5 font-sans cursor-pointer"
             title="Ganti Identity Router"
           >
-            <Tag className="w-3.5 h-3.5 text-blue-600" />
-            <span className="hidden sm:inline font-medium">Identity</span>
+            <Tag className="w-3.5 h-3.5 text-[#475166]" />
+            <span className="hidden sm:inline">Identity</span>
           </button>
 
-          {/* Reboot Router Button */}
           <button
             onClick={() => setShowRebootModal(true)}
-            className="p-2 text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer shadow-xs"
+            className="px-3.5 py-2 rounded-full bg-[#fdecef] hover:bg-[#fad8df] text-[#c22548] font-bold text-xs flex items-center gap-1.5 font-sans transition-colors cursor-pointer"
             title="Reboot Router"
           >
-            <RotateCcw className="w-3.5 h-3.5 text-rose-600" />
-            <span className="hidden sm:inline font-medium">Reboot</span>
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Reboot</span>
           </button>
 
-          {/* Refresh Router */}
           <button
             onClick={onRefresh}
-            className={`p-2 text-slate-700 hover:text-blue-700 bg-slate-100 hover:bg-slate-200/80 border border-slate-300 rounded-xl text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer shadow-xs ${
-              isRefreshing ? 'animate-pulse text-blue-600' : ''
+            className={`w-9 h-9 rounded-full bg-white/80 hover:bg-white text-[#11141c] flex items-center justify-center transition-colors cursor-pointer ${
+              isRefreshing ? 'animate-spin' : ''
             }`}
+            title="Refresh Data Router"
+            aria-label="Refresh Data Router"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-blue-600' : ''}`} />
-            <span className="hidden sm:inline font-medium">Refresh</span>
+            <RefreshCw className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* KPI Gauges Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      {/* 4 Material You KPI Bento Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 font-sans">
         {/* CPU */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex items-center gap-3.5 shadow-sm">
-          <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
-            <Cpu className="w-5 h-5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[10px] font-mono text-slate-500 uppercase flex justify-between font-semibold">
-              <span>CPU Load</span>
-              <span className={system.cpu_load >= 80 ? 'text-rose-600 font-bold' : system.cpu_load >= 50 ? 'text-amber-600 font-bold' : 'text-emerald-600 font-bold'}>
-                {system.cpu_load || 0}%
-              </span>
+        <div className="my-card p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <div className="w-10 h-10 rounded-2xl bg-[#e8f2fe] text-[#2574db] flex items-center justify-center">
+              <Cpu className="w-5 h-5" />
             </div>
-            <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden mt-1.5">
+            <span className={`text-lg font-extrabold font-mono tabular-nums ${system.cpu_load >= 80 ? 'text-[#d9385a]' : system.cpu_load >= 50 ? 'text-[#c97a12]' : 'text-[#11141c]'}`}>
+              {system.cpu_load || 0}%
+            </span>
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-[#646d7e] mb-1.5">CPU Load</div>
+            <div className="flex items-center gap-1 h-2">
               <div
-                className={`h-full ${system.cpu_load >= 80 ? 'bg-rose-500' : system.cpu_load >= 50 ? 'bg-amber-500' : 'bg-emerald-500'} transition-all duration-300`}
-                style={{ width: `${Math.min(100, Math.max(0, system.cpu_load || 0))}%` }}
+                className={`h-full rounded-full ${system.cpu_load >= 80 ? 'bg-[#d9385a]' : system.cpu_load >= 50 ? 'bg-[#c97a12]' : 'bg-[#2e3748]'} transition-all duration-300`}
+                style={{ width: `${Math.min(100, Math.max(8, system.cpu_load || 0))}%` }}
               />
+              {(system.cpu_load || 0) < 95 && <div className="flex-1 h-full rounded-full bg-[#e3e7f0]" />}
             </div>
           </div>
         </div>
 
         {/* Free Memory */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex items-center gap-3.5 shadow-sm">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
+        <div className="my-card p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#e6f7f1] text-[#0e9f77] flex items-center justify-center">
             <Database className="w-5 h-5" />
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[10px] font-mono text-slate-500 uppercase font-semibold">Free Memory</div>
-            <div className="text-base font-bold font-mono text-slate-900 mt-0.5 truncate">
+          <div>
+            <div className="text-xl font-extrabold font-mono text-[#11141c] tabular-nums leading-none">
               {system.memory_free_mb != null
                 ? `${system.memory_free_mb} MB`
                 : system.free_memory
                 ? `${Math.round(system.free_memory / 1024 / 1024)} MB`
                 : '0 MB'}
             </div>
+            <div className="text-xs font-medium text-[#646d7e] mt-1.5">Free Memory</div>
           </div>
         </div>
 
@@ -387,57 +380,61 @@ export const DeviceWorkspace: React.FC<DeviceWorkspaceProps> = ({
             : 0;
           const isLowStorage = freeMb < 2;
           return (
-            <div className={`bg-white border ${isLowStorage ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200/90'} rounded-2xl p-4 flex items-center gap-3.5 shadow-sm`}>
-              <div className={`w-10 h-10 rounded-xl ${isLowStorage ? 'bg-amber-50 border border-amber-300 text-amber-600' : 'bg-indigo-50 border border-indigo-200 text-indigo-600'} flex items-center justify-center`}>
-                <HardDrive className="w-5 h-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[10px] font-mono text-slate-500 uppercase flex justify-between font-semibold">
-                  <span>Free Storage</span>
-                  {isLowStorage && <span className="text-[9px] text-amber-600 font-bold">MENIPIS</span>}
+            <div className={`my-card p-4 sm:p-5 flex flex-col justify-between gap-3 ${isLowStorage ? 'border-[#e6ba71] bg-[#fffbf0]' : ''}`}>
+              <div className="flex items-center justify-between">
+                <div className={`w-10 h-10 rounded-2xl ${isLowStorage ? 'bg-[#fef5e6] text-[#c97a12]' : 'bg-[#efebfd] text-[#6b5ce7]'} flex items-center justify-center`}>
+                  <HardDrive className="w-5 h-5" />
                 </div>
-                <div className={`text-base font-bold font-mono ${isLowStorage ? 'text-amber-600' : 'text-slate-900'} mt-0.5 truncate`}>
+                {isLowStorage && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#fef5e6] text-[#c97a12] text-[10px] font-bold font-mono">
+                    MENIPIS
+                  </span>
+                )}
+              </div>
+              <div>
+                <div className={`text-xl font-extrabold font-mono tabular-nums leading-none ${isLowStorage ? 'text-[#c97a12]' : 'text-[#11141c]'}`}>
                   {freeMb} MB
                 </div>
+                <div className="text-xs font-medium text-[#646d7e] mt-1.5">Free Storage</div>
               </div>
             </div>
           );
         })()}
 
         {/* Connected Clients */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex items-center gap-3.5 shadow-sm">
-          <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600">
+        <div className="my-card p-4 sm:p-5 flex flex-col justify-between gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#fef5e6] text-[#c97a12] flex items-center justify-center">
             <Wifi className="w-5 h-5" />
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[10px] font-mono text-slate-500 uppercase font-semibold">Klien Wireless</div>
-            <div className="text-base font-bold font-mono text-amber-600 mt-0.5 truncate">
-              {wirelessCount} Klien Aktif
+          <div>
+            <div className="text-xl font-extrabold font-mono text-[#11141c] tabular-nums leading-none">
+              {wirelessCount} <span className="text-xs font-semibold text-[#646d7e]">Klien</span>
             </div>
+            <div className="text-xs font-medium text-[#646d7e] mt-1.5">Klien Wireless Aktif</div>
           </div>
         </div>
       </div>
 
-      {/* Sub-Navbar (Tab Selector) */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin border-b border-slate-200">
+      {/* Full-Pill Tab Rail */}
+      <div className="bg-white border border-[#e6eaf2] rounded-full p-1.5 flex items-center gap-1 overflow-x-auto scrollbar-thin font-sans">
         {tabs.map((tab) => {
           const isActive = activeTab === tab.key;
           return (
             <button
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
-              className={`flex items-center gap-2 px-3.5 py-2.5 rounded-t-xl text-xs font-mono font-medium transition-colors shrink-0 cursor-pointer ${
+              className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-all shrink-0 cursor-pointer ${
                 isActive
-                  ? 'bg-white text-blue-700 border-t-2 border-blue-600 border-x border-slate-200 font-bold shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  ? 'bg-[#d7dfef] text-[#11141c] font-bold'
+                  : 'text-[#646d7e] hover:text-[#11141c] hover:bg-[#f2f4f8]'
               }`}
             >
               {tab.icon}
               <span>{tab.label}</span>
               {typeof tab.badge === 'number' && (
                 <span
-                  className={`text-[10px] px-2 py-0.2 rounded-full font-semibold ${
-                    isActive ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-600'
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
+                    isActive ? 'bg-white/85 text-[#11141c]' : 'bg-[#eef1f6] text-[#646d7e]'
                   }`}
                 >
                   {tab.badge}

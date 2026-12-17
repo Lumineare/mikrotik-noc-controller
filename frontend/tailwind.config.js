@@ -8,17 +8,19 @@ export default {
     extend: {
       colors: {
         noc: {
-          bg: "#f8fafc",
-          surface: "#f1f5f9",
+          bg: "#f2f4f8",
+          surface: "#ffffff",
           card: "#ffffff",
-          hover: "#e2e8f0",
-          border: "#cbd5e1",
-          borderLight: "#e2e8f0",
-          cyan: "#0284c7",
-          emerald: "#059669",
-          amber: "#d97706",
-          rose: "#e11d48",
-          violet: "#6366f1",
+          hover: "#eef1f6",
+          border: "#e3e7f0",
+          borderLight: "#edf0f6",
+          tonal: "#cfd7e8",
+          pill: "#ffffff",
+          cyan: "#2574db",
+          emerald: "#0e9f77",
+          amber: "#c97a12",
+          rose: "#d9385a",
+          violet: "#6b5ce7",
         }
       },
       fontFamily: {

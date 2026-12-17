@@ -174,25 +174,36 @@ export const WifiDiagnostics: React.FC<{
       : d.aps.find((a) => a.id === selectedDevice)?.name || deviceName || selectedDevice;
 
   return (
-    <section
-      aria-label="Diagnostik Wi-Fi Armada"
-      className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200 overflow-hidden"
-    >
+    <section aria-label="Diagnostik Wi-Fi Armada" className="space-y-4">
       {/* Panel 1: Link Quality */}
-      <div className="p-4">
-        <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
-          <div className="flex items-center gap-2 text-xs font-mono text-slate-900 uppercase font-bold flex-wrap">
-            <Activity className="w-4 h-4 text-blue-600" aria-hidden="true" />
-            <span>Link Quality · 100 − CCQ</span>
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 normal-case font-normal">
-              estimasi
-            </span>
+      <div className="my-card p-5 sm:p-6">
+        <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="w-10 h-10 rounded-2xl bg-[#e8f2fe] text-[#2574db] flex items-center justify-center shrink-0">
+              <Activity className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base font-extrabold text-[#11141c] tracking-tight">
+                  Kualitas Link
+                </h2>
+                <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-[#eef1f6] text-[#475166] font-semibold">
+                  100 − CCQ · estimasi
+                </span>
+              </div>
+              <div className="text-xs text-[#646d7e] mt-0.5 tabular-nums">
+                {samples.toLocaleString()} sampel dalam {d.window_h} jam terakhir
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
             {fleet ? (
               <select
                 value={selectedDevice}
                 onChange={(e) => setSelectedDevice(e.target.value)}
                 aria-label="Pilih cakupan AP untuk Link Quality"
-                className="normal-case font-mono text-[11px] font-semibold bg-slate-50 border border-slate-300 rounded-md px-2 py-0.5 text-slate-800 max-w-[240px]"
+                className="font-mono text-xs font-semibold bg-[#f2f4f8] border border-[#e3e7f0] rounded-full px-3.5 py-1.5 text-[#11141c] max-w-[230px] focus:outline-none focus:border-[#4a5568]"
               >
                 <option value="all">Semua AP ({d.aps.length} AP)</option>
                 {d.aps.map((a) => (
@@ -202,72 +213,69 @@ export const WifiDiagnostics: React.FC<{
                 ))}
               </select>
             ) : (
-              <span className="text-[10px] normal-case font-normal text-slate-500">· {activeScopeLabel}</span>
+              <span className="text-xs font-medium text-[#646d7e]">{activeScopeLabel}</span>
             )}
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md border border-slate-200">
+
+            <div className="flex items-center gap-0.5 bg-[#f2f4f8] p-1 rounded-full border border-[#e6eaf2]">
               {(['2g', '5g', 'all'] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
                   onClick={() => setBand(k)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-mono transition-colors ${
+                  className={`px-3 py-1 rounded-full text-[11px] font-mono transition-colors ${
                     band === k
-                      ? 'bg-white text-slate-900 font-bold border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                      ? 'bg-[#d7dfef] text-[#11141c] font-bold'
+                      : 'text-[#646d7e] hover:text-[#11141c]'
                   }`}
                 >
                   {k === 'all' ? 'Semua' : k === '2g' ? '2.4 GHz' : '5 GHz'}
                 </button>
               ))}
             </div>
-            <span className="text-[10px] font-mono text-slate-500 tabular-nums">
-              {samples.toLocaleString()} sampel / {d.window_h}j
-            </span>
+
             <button
               type="button"
               onClick={() => load()}
-              className="p-1 rounded-md hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-colors"
+              className="w-8 h-8 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] flex items-center justify-center transition-colors"
               title="Muat ulang"
               aria-label="Muat ulang diagnostik WiFi"
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${busy ? 'animate-spin text-blue-600' : ''}`} aria-hidden="true" />
+              <RefreshCw className={`w-3.5 h-3.5 text-[#3b4459] ${busy ? 'animate-spin text-[#2574db]' : ''}`} aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        {/* Honest proportional distribution strip + 3-zone summary */}
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-3 flex-wrap text-[11px] font-mono">
+        {/* Proportional distribution strip + 3-zone summary */}
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between gap-3 flex-wrap text-xs">
             <div className="flex items-center gap-4 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 text-slate-700">
-                <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
-                <span className="text-slate-500">Stabil (0–10%)</span>
-                <strong className="text-emerald-700 tabular-nums">{healthyPct}%</strong>
+              <span className="inline-flex items-center gap-1.5 text-[#475166]">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#0e9f77]" aria-hidden="true" />
+                <span>Stabil (0–10%)</span>
+                <strong className="text-[#0b805f] font-mono tabular-nums">{healthyPct}%</strong>
               </span>
-              <span className="inline-flex items-center gap-1.5 text-slate-700">
-                <span className="w-2 h-2 rounded-full bg-amber-400" aria-hidden="true" />
-                <span className="text-slate-500">Sedang (10–20%)</span>
-                <strong className="text-amber-700 tabular-nums">{moderatePct}%</strong>
+              <span className="inline-flex items-center gap-1.5 text-[#475166]">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#e39b2d]" aria-hidden="true" />
+                <span>Sedang (10–20%)</span>
+                <strong className="text-[#c97a12] font-mono tabular-nums">{moderatePct}%</strong>
               </span>
-              <span className="inline-flex items-center gap-1.5 text-slate-700">
-                <span className="w-2 h-2 rounded-full bg-rose-500" aria-hidden="true" />
-                <span className="text-slate-500">Tertekan (&gt;20%)</span>
-                <strong className="text-rose-700 tabular-nums">{stressedPct}%</strong>
+              <span className="inline-flex items-center gap-1.5 text-[#475166]">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#d9385a]" aria-hidden="true" />
+                <span>Tertekan (&gt;20%)</span>
+                <strong className="text-[#c22548] font-mono tabular-nums">{stressedPct}%</strong>
               </span>
             </div>
-            <span className="text-slate-600 tabular-nums">
+            <span className="text-[#646d7e] font-mono tabular-nums">
               Rata-rata:{' '}
-              <strong className={avgPct >= 20 ? 'text-rose-700' : avgPct >= 10 ? 'text-amber-700' : 'text-emerald-700'}>
+              <strong className={avgPct >= 20 ? 'text-[#c22548]' : avgPct >= 10 ? 'text-[#c97a12]' : 'text-[#0b805f]'}>
                 {avgPct}%
               </strong>
             </span>
           </div>
 
-          {/* 100% proportional stacked bar */}
+          {/* Thick Segmented Pill Stacked Bar */}
           <div
-            className="w-full h-3 rounded-full bg-slate-100 border border-slate-200 overflow-hidden flex gap-[1px] p-[1px]"
+            className="w-full h-3.5 rounded-full bg-[#eef1f6] overflow-hidden flex gap-1 p-0.5"
             role="img"
             aria-label={`Distribusi tekanan link: Stabil ${healthyPct}%, Sedang ${moderatePct}%, Tertekan ${stressedPct}%`}
           >
@@ -275,7 +283,7 @@ export const WifiDiagnostics: React.FC<{
               b.pct > 0 ? (
                 <div
                   key={String(b.lo)}
-                  className={`h-full first:rounded-l-full last:rounded-r-full transition-all duration-300 ${segColor(b)}`}
+                  className={`h-full rounded-full transition-all duration-300 ${segColor(b)}`}
                   style={{ width: `${b.pct}%` }}
                   title={`${label(b)}: ${b.pct}% (${b.count.toLocaleString()} sampel)`}
                 />
@@ -283,26 +291,26 @@ export const WifiDiagnostics: React.FC<{
             )}
           </div>
 
-          {/* Flush 6-bucket hairline matrix (eliminates nested card-in-card clutter) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 divide-x divide-slate-200 border border-slate-200 rounded-md overflow-hidden bg-slate-50/40">
+          {/* 6 Soft Rounded Bento Bucket Tiles */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             {bars.map((b) => (
               <div
                 key={String(b.lo)}
-                className="px-3 py-2 flex flex-col justify-between gap-1.5 bg-white"
+                className="px-3.5 py-3 rounded-2xl bg-[#f6f8fc] border border-[#ebeff5] flex flex-col justify-between gap-2"
                 title={`${b.count.toLocaleString()} sampel di rentang ${label(b)}`}
               >
-                <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
-                  <span className="inline-flex items-center gap-1.5 text-slate-600 font-semibold">
-                    <span className={`w-1.5 h-1.5 rounded-full ${segColor(b)}`} aria-hidden="true" />
+                <div className="flex items-center justify-between gap-1 text-[11px] font-mono">
+                  <span className="inline-flex items-center gap-1.5 text-[#475166] font-semibold">
+                    <span className={`w-2 h-2 rounded-full ${segColor(b)}`} aria-hidden="true" />
                     {label(b)}
                   </span>
-                  <span className="text-slate-400 tabular-nums">{b.count.toLocaleString()}</span>
+                  <span className="text-[#8b95a7] tabular-nums">{b.count.toLocaleString()}</span>
                 </div>
-                <span className={`text-sm font-bold font-mono tabular-nums ${segText(b)}`}>{b.pct}%</span>
-                <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
+                <span className={`text-base font-extrabold font-mono tabular-nums ${segText(b)}`}>{b.pct}%</span>
+                <div className="w-full h-1.5 bg-[#e3e7f0] rounded-full overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${segColor(b)}`}
-                    style={{ width: `${Math.min(100, b.pct)}%` }}
+                    style={{ width: `${Math.min(100, Math.max(4, b.pct))}%` }}
                   />
                 </div>
               </div>
@@ -311,16 +319,16 @@ export const WifiDiagnostics: React.FC<{
         </div>
 
         {d.quality.worst.length > 0 && (
-          <div className="mt-3 border-t border-slate-200/80 pt-2.5">
-            <div className="text-[10px] font-mono text-slate-500 mb-1.5">
+          <div className="mt-4 pt-3.5 border-t border-[#eef1f6]">
+            <div className="text-xs font-semibold text-[#646d7e] mb-2">
               Klien paling tertekan ({activeScopeLabel}, rata-rata {d.window_h}j)
             </div>
             <div className="flex flex-wrap gap-1.5">
               {d.quality.worst.map((w) => (
                 <span
                   key={w.mac + w.band}
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border tabular-nums ${
-                    w.pct >= 20 ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-slate-50 border-slate-200 text-slate-600'
+                  className={`text-[11px] font-mono px-3 py-1 rounded-full font-semibold tabular-nums ${
+                    w.pct >= 20 ? 'bg-[#fdecef] text-[#c22548]' : 'bg-[#eef1f6] text-[#475166]'
                   }`}
                   title={`${w.samples} sampel`}
                 >
@@ -330,46 +338,47 @@ export const WifiDiagnostics: React.FC<{
             </div>
           </div>
         )}
-        <p className="mt-2 text-[10px] font-mono text-slate-500 leading-relaxed">
-          Tekanan link = 100 - TX CCQ (makin kecil makin stabil; &gt;20% menandakan interferensi/retransmisi tinggi).
-          Rata-rata {avgPct}%.
+        <p className="mt-3 text-xs text-[#646d7e] leading-relaxed">
+          Tekanan link = 100 − TX CCQ (makin kecil makin stabil; &gt;20% menandakan interferensi/retransmisi tinggi).
         </p>
       </div>
 
       {/* Panel 2: AP Deployment Density */}
-      <div className="p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 text-xs font-mono text-slate-900 uppercase font-bold">
-            <SignalHigh className="w-4 h-4 text-blue-600" aria-hidden="true" />
-            <span>AP Deployment Density</span>
-            <span className="text-[10px] normal-case font-normal text-slate-500">
-              ({measuredAps.length} AP terukur)
-            </span>
+      <div className="my-card p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-[#e6f7f1] text-[#0e9f77] flex items-center justify-center shrink-0">
+              <SignalHigh className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-[#11141c] tracking-tight">
+                Sebaran Sinyal AP
+              </h2>
+              <p className="text-xs text-[#646d7e] mt-0.5">
+                {measuredAps.length} AP terukur · makin ke kanan sinyal klien makin kuat
+              </p>
+            </div>
           </div>
-          <span className="text-[10px] font-mono text-slate-500 tabular-nums">
-            median {d.signal.median_dbm ?? '-'} dBm / {d.window_h}j · {d.signal.clients} klien
+          <span className="px-3 py-1 rounded-full bg-[#eef1f6] text-xs font-mono font-bold text-[#333c4d] tabular-nums">
+            Median {d.signal.median_dbm ?? '-'} dBm · {d.signal.clients} klien
           </span>
         </div>
 
-        <p className="text-[11px] text-slate-500">
-          Sebaran rata-rata sinyal klien tiap AP (makin ke kanan makin kuat). Arahkan kursor ke ikon AP untuk detail, atau filter daftar di bawah.
-        </p>
-
-        {/* Unified Chart + Info Bar Instrument Frame */}
-        <div className="border border-slate-200 rounded-md overflow-hidden divide-y divide-slate-200 bg-white">
-          <div className="px-2 pt-2 pb-1">
+        {/* Soft Rounded Chart Instrument Frame */}
+        <div className="rounded-[22px] border border-[#e6eaf2] overflow-hidden bg-[#f8f9fc]">
+          <div className="px-3 pt-3 pb-1.5">
             <div className="relative h-32">
-              <div className="absolute inset-x-0 top-0 bottom-6 rounded overflow-hidden bg-slate-50 border border-slate-200/80">
-                <div className="absolute inset-y-0 left-0 bg-rose-50/90" style={{ width: `${pos(-75)}%` }} />
+              <div className="absolute inset-x-0 top-0 bottom-6 rounded-2xl overflow-hidden bg-white border border-[#e6eaf2]">
+                <div className="absolute inset-y-0 left-0 bg-[#fdecef]/80" style={{ width: `${pos(-75)}%` }} />
                 <div
-                  className="absolute inset-y-0 bg-amber-50/90"
+                  className="absolute inset-y-0 bg-[#fef5e6]/80"
                   style={{ left: `${pos(-75)}%`, width: `${pos(-65) - pos(-75)}%` }}
                 />
-                <div className="absolute inset-y-0 right-0 bg-emerald-50/90" style={{ left: `${pos(-65)}%` }} />
+                <div className="absolute inset-y-0 right-0 bg-[#e6f7f1]/75" style={{ left: `${pos(-65)}%` }} />
                 {[-90, -80, -70, -60, -50, -40, -30].map((t) => (
                   <div
                     key={t}
-                    className="absolute inset-y-0 border-l border-dashed border-slate-200"
+                    className="absolute inset-y-0 border-l border-dashed border-[#dde2ec]"
                     style={{ left: `${pos(t)}%` }}
                   />
                 ))}
@@ -381,10 +390,10 @@ export const WifiDiagnostics: React.FC<{
                 const row = i % 3;
                 const ringCls =
                   rssi >= -65
-                    ? 'ring-emerald-500'
+                    ? 'ring-[#0e9f77]'
                     : rssi >= -75
-                    ? 'ring-amber-400'
-                    : 'ring-rose-500';
+                    ? 'ring-[#e39b2d]'
+                    : 'ring-[#d9385a]';
                 return (
                   <button
                     key={ap.id}
@@ -400,7 +409,7 @@ export const WifiDiagnostics: React.FC<{
                     title={`${ap.name} · ${rssi} dBm · ${ap.clients} klien`}
                     aria-label={`${ap.name}: ${rssi} dBm, ${ap.clients} klien`}
                     className={`absolute -translate-x-1/2 w-6 h-6 rounded-full bg-white p-[1px] ring-2 transition-transform ${
-                      isHovered ? 'scale-125 z-20 ring-blue-600' : `hover:scale-125 z-10 ${ringCls}`
+                      isHovered ? 'scale-125 z-20 ring-[#11141c]' : `hover:scale-125 z-10 ${ringCls}`
                     }`}
                   >
                     <img
@@ -416,8 +425,8 @@ export const WifiDiagnostics: React.FC<{
               })}
 
               {measuredAps.length === 0 && (
-                <div className="absolute inset-0 bottom-6 flex items-center justify-center text-[11px] font-mono text-slate-400">
-                  belum ada AP terukur (tunggu sampel RF)
+                <div className="absolute inset-0 bottom-6 flex items-center justify-center text-xs font-mono text-[#8b95a7]">
+                  Belum ada AP terukur (tunggu sampel RF)
                 </div>
               )}
 
@@ -426,47 +435,47 @@ export const WifiDiagnostics: React.FC<{
                 {[-90, -80, -70, -60, -50, -40, -30].map((t) => (
                   <span
                     key={t}
-                    className="absolute -translate-x-1/2 text-[9px] font-mono text-slate-500 top-1 tabular-nums"
+                    className="absolute -translate-x-1/2 text-[10px] font-mono text-[#646d7e] top-1 tabular-nums"
                     style={{ left: `${pos(t)}%` }}
                   >
                     {t}
                   </span>
                 ))}
-                <span className="absolute right-0 top-1 text-[9px] font-mono text-slate-400">dBm</span>
+                <span className="absolute right-0 top-1 text-[10px] font-mono text-[#8b95a7]">dBm</span>
               </div>
             </div>
           </div>
 
-          {/* Flush fixed-height hover info strip */}
+          {/* Hover info strip */}
           <div
-            className={`h-8 px-3 text-[11px] font-mono flex items-center justify-between gap-2 transition-colors ${
-              hoveredAp ? 'bg-blue-50 text-blue-900' : 'bg-slate-50 text-slate-500'
+            className={`px-4 py-2 text-xs font-mono border-t border-[#e6eaf2] flex items-center justify-between gap-2 transition-colors ${
+              hoveredAp ? 'bg-[#d7dfef] text-[#11141c]' : 'bg-white text-[#646d7e]'
             }`}
           >
             {hoveredAp ? (
               <>
                 <span className="font-bold truncate">{hoveredAp.name}</span>
-                <span className="shrink-0 tabular-nums">
+                <span className="shrink-0 tabular-nums font-semibold">
                   {Math.round(hoveredAp.median_dbm!)} dBm · {hoveredAp.clients} klien
                   {hoveredAp.weak_pct != null ? ` · ${hoveredAp.weak_pct}% lemah` : ''}
                 </span>
               </>
             ) : (
-              <span className="truncate">Arahkan kursor ke ikon AP atau daftar di bawah untuk melihat detail sinyal</span>
+              <span className="truncate font-sans">Arahkan kursor ke ikon AP atau kartu di bawah untuk detail sinyal</span>
             )}
           </div>
         </div>
 
-        {/* Filter & Search Bar for readable AP list */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-1 flex-wrap text-[11px] font-mono">
+        {/* Full-Pill Filter & Search Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1.5 flex-wrap text-xs font-mono">
             <button
               type="button"
               onClick={() => setZoneFilter('all')}
-              className={`px-2.5 py-1 rounded-md border transition-colors ${
+              className={`px-3.5 py-1.5 rounded-full transition-colors ${
                 zoneFilter === 'all'
-                  ? 'bg-slate-900 text-white border-slate-900 font-bold'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  ? 'bg-[#1b202c] text-white font-bold'
+                  : 'bg-[#f2f4f8] text-[#475166] hover:bg-[#e6eaf2]'
               }`}
             >
               Semua ({zoneCounts.all})
@@ -474,10 +483,10 @@ export const WifiDiagnostics: React.FC<{
             <button
               type="button"
               onClick={() => setZoneFilter('weak')}
-              className={`px-2.5 py-1 rounded-md border transition-colors ${
+              className={`px-3.5 py-1.5 rounded-full transition-colors ${
                 zoneFilter === 'weak'
-                  ? 'bg-rose-600 text-white border-rose-600 font-bold'
-                  : 'bg-rose-50/70 text-rose-700 border-rose-200 hover:bg-rose-100/70'
+                  ? 'bg-[#d9385a] text-white font-bold'
+                  : 'bg-[#fdecef] text-[#c22548] hover:bg-[#fad8df] font-semibold'
               }`}
             >
               Lemah &lt;-75 ({zoneCounts.weak})
@@ -485,10 +494,10 @@ export const WifiDiagnostics: React.FC<{
             <button
               type="button"
               onClick={() => setZoneFilter('mid')}
-              className={`px-2.5 py-1 rounded-md border transition-colors ${
+              className={`px-3.5 py-1.5 rounded-full transition-colors ${
                 zoneFilter === 'mid'
-                  ? 'bg-amber-600 text-white border-amber-600 font-bold'
-                  : 'bg-amber-50/70 text-amber-800 border-amber-200 hover:bg-amber-100/70'
+                  ? 'bg-[#c97a12] text-white font-bold'
+                  : 'bg-[#fef5e6] text-[#c97a12] hover:bg-[#fce9c8] font-semibold'
               }`}
             >
               Sedang -65..-75 ({zoneCounts.mid})
@@ -496,32 +505,32 @@ export const WifiDiagnostics: React.FC<{
             <button
               type="button"
               onClick={() => setZoneFilter('good')}
-              className={`px-2.5 py-1 rounded-md border transition-colors ${
+              className={`px-3.5 py-1.5 rounded-full transition-colors ${
                 zoneFilter === 'good'
-                  ? 'bg-emerald-600 text-white border-emerald-600 font-bold'
-                  : 'bg-emerald-50/70 text-emerald-700 border-emerald-200 hover:bg-emerald-100/70'
+                  ? 'bg-[#0e9f77] text-white font-bold'
+                  : 'bg-[#e6f7f1] text-[#0b805f] hover:bg-[#d1f0e6] font-semibold'
               }`}
             >
               Baik &ge;-65 ({zoneCounts.good})
             </button>
           </div>
 
-          <div className="relative w-full sm:w-56">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" aria-hidden="true" />
+          <div className="relative w-full sm:w-60">
+            <Search className="w-3.5 h-3.5 text-[#8b95a7] absolute left-3.5 top-2.5" aria-hidden="true" />
             <input
               type="text"
               value={apSearch}
               onChange={(e) => setApSearch(e.target.value)}
               aria-label="Cari nama AP pada grafik kepadatan sinyal"
               placeholder="Cari nama AP..."
-              className="w-full pl-8 pr-2.5 py-1 text-[11px] font-mono bg-slate-50 border border-slate-300 rounded-md text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-blue-600"
+              className="w-full pl-9 pr-3.5 py-1.5 text-xs font-mono bg-[#f2f4f8] border border-[#e3e7f0] rounded-full text-[#11141c] placeholder:text-[#8b95a7] focus:bg-white focus:border-[#4a5568] focus:outline-none"
             />
           </div>
         </div>
 
-        {/* Flush hairline 3-column AP list (eliminates 68 nested boxes) */}
+        {/* Material You Rounded AP Cards List */}
         {filteredAps.length > 0 ? (
-          <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-md bg-white grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="max-h-72 overflow-y-auto p-2.5 rounded-[22px] bg-[#f2f4f8] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {filteredAps.map((ap) => {
               const rssi = Math.round(ap.median_dbm!);
               const isWeak = rssi < -75;
@@ -534,39 +543,35 @@ export const WifiDiagnostics: React.FC<{
                   onMouseLeave={() => setHoveredAp((cur) => (cur?.id === ap.id ? null : cur))}
                   onFocus={() => setHoveredAp(ap)}
                   onClick={() => setHoveredAp(ap)}
-                  className={`flex items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-mono border-b border-r border-slate-200/80 transition-colors ${
+                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-left border transition-all ${
                     hoveredAp?.id === ap.id
-                      ? 'bg-blue-50/60'
-                      : isWeak
-                      ? 'bg-rose-50/30 hover:bg-rose-50/60'
-                      : isMid
-                      ? 'bg-amber-50/20 hover:bg-amber-50/50'
-                      : 'bg-white hover:bg-slate-50'
+                      ? 'bg-[#edf2fa] border-[#7c8ea9]'
+                      : 'bg-white border-[#e6eaf2] hover:border-[#cfd7e8]'
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        isWeak ? 'bg-rose-500' : isMid ? 'bg-amber-400' : 'bg-emerald-500'
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                        isWeak ? 'bg-[#d9385a]' : isMid ? 'bg-[#e39b2d]' : 'bg-[#0e9f77]'
                       }`}
                       aria-hidden="true"
                     />
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-800 truncate" title={ap.name}>
+                      <div className="text-xs font-extrabold text-[#11141c] truncate" title={ap.name}>
                         {ap.name}
                       </div>
-                      <div className="text-[10px] text-slate-500 tabular-nums">
+                      <div className="text-[11px] font-mono text-[#646d7e] tabular-nums">
                         {ap.clients} klien{ap.weak_pct != null ? ` · ${ap.weak_pct}% lemah` : ''}
                       </div>
                     </div>
                   </div>
                   <span
-                    className={`font-bold shrink-0 px-1.5 py-0.5 rounded text-[10px] border tabular-nums ${
+                    className={`font-bold font-mono shrink-0 px-2.5 py-1 rounded-full text-[11px] tabular-nums ${
                       isWeak
-                        ? 'bg-rose-100 text-rose-700 border-rose-200'
+                        ? 'bg-[#fdecef] text-[#c22548]'
                         : isMid
-                        ? 'bg-amber-100 text-amber-800 border-amber-200'
-                        : 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                        ? 'bg-[#fef5e6] text-[#c97a12]'
+                        : 'bg-[#e6f7f1] text-[#0b805f]'
                     }`}
                   >
                     {rssi} dBm
@@ -576,47 +581,47 @@ export const WifiDiagnostics: React.FC<{
             })}
           </div>
         ) : (
-          <div className="py-4 text-center text-[11px] font-mono text-slate-400 border border-dashed border-slate-200 rounded-md">
+          <div className="py-6 text-center text-xs text-[#646d7e] bg-[#f2f4f8] rounded-2xl">
             Tidak ada AP di filter ini.
           </div>
         )}
 
-        {/* Concise density verdict */}
+        {/* Rounded Tonal Density Verdict Banner */}
         <div
-          className={`rounded-md border px-3 py-2.5 text-xs font-mono ${
+          className={`rounded-2xl px-4 py-3 text-xs ${
             d.density.need_improvement
-              ? 'bg-amber-50/80 border-amber-200 text-amber-900'
-              : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+              ? 'bg-[#fef5e6] text-[#8a5209]'
+              : 'bg-[#e6f7f1] text-[#08634a]'
           }`}
         >
-          <div className="flex items-center gap-2 font-bold">
+          <div className="flex items-center gap-2 font-extrabold text-sm">
             {d.density.need_improvement ? (
-              <AlertTriangle className="w-4 h-4 text-amber-600" aria-hidden="true" />
+              <AlertTriangle className="w-4 h-4 text-[#c97a12]" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+              <CheckCircle2 className="w-4 h-4 text-[#0e9f77]" aria-hidden="true" />
             )}
-            <span>AP Deployment Density {d.density.need_improvement ? 'May Need Improvement' : 'OK'}</span>
+            <span>Kepadatan AP {d.density.need_improvement ? 'Perlu Evaluasi' : 'Sudah Optimal'}</span>
           </div>
-          <div className="text-[11px] leading-relaxed mt-0.5 text-slate-700">
+          <div className="text-xs leading-relaxed mt-1 opacity-90">
             {d.density.need_improvement
               ? 'Ada AP di area sinyal lemah: pertimbangkan tambah/geser AP atau turunkan lebar channel.'
               : 'Tidak ada AP di area lemah: sebaran AP sudah memadai.'}{' '}
-            {d.density.detail}
+            <span className="font-mono">{d.density.detail}</span>
           </div>
         </div>
 
         {unmeasuredAps.length > 0 && (
-          <div className="text-[10px] font-mono text-slate-500">
+          <div className="text-xs text-[#646d7e]">
             <button
               type="button"
               onClick={() => setShowNoData((v) => !v)}
-              className="inline-flex items-center gap-1 hover:text-slate-800"
+              className="inline-flex items-center gap-1.5 font-semibold hover:text-[#11141c]"
             >
               <span>AP tanpa data RF ({unmeasuredAps.length})</span>
-              <ChevronDown className={`w-3 h-3 transition-transform ${showNoData ? 'rotate-180' : ''}`} aria-hidden="true" />
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showNoData ? 'rotate-180' : ''}`} aria-hidden="true" />
             </button>
             {showNoData && (
-              <div className="mt-1 text-slate-400 leading-relaxed">
+              <div className="mt-1.5 text-[11px] font-mono text-[#8b95a7] leading-relaxed">
                 {unmeasuredAps.map((a) => a.name).join(', ')}
               </div>
             )}

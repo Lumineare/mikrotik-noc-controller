@@ -186,36 +186,36 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
 
   return (
     <div className="space-y-5 pb-12">
-      {/* Top Banner / Title */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-blue-50 border border-blue-200 text-blue-600">
-              <Footprints className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">
-                Pelacak Lokasi &amp; Riwayat Roaming Klien
-                <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
-                  NOC Live Telemetri
-                </span>
+      {/* Top Tonal Hero Banner (Material You Light) */}
+      <div className="my-hero p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-white/80 text-[#11141c] flex items-center justify-center shrink-0">
+            <Footprints className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-lg font-extrabold text-[#11141c] tracking-tight">
+                Pelacak Klien &amp; Roaming
               </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Pantau posisi fisik tablet dokter, troli USG/EKG, scanner farmasi, dan deteksi otomatis perpindahan AP di seluruh rumah sakit.
-              </p>
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full font-mono bg-white/75 text-[#11141c] font-bold">
+                Live Telemetri
+              </span>
             </div>
+            <p className="text-xs text-[#3b4459] mt-0.5 font-medium">
+              Pantau posisi fisik tablet dokter, troli USG/EKG, scanner farmasi, dan deteksi perpindahan AP.
+            </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             onClick={handleScanNow}
             disabled={polling}
-            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            className="my-pill-cta px-4 py-2.5 text-xs flex items-center gap-2 cursor-pointer disabled:opacity-60"
             title="Scan ulang seluruh armada AP sekarang"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${polling ? 'animate-spin' : ''}`} />
-            <span>{polling ? 'Memindai 81 AP...' : 'Scan Armada Sekarang'}</span>
+            <span>{polling ? 'Memindai Armada...' : 'Scan Armada Sekarang'}</span>
           </button>
         </div>
       </div>

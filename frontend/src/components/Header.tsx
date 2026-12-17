@@ -4,7 +4,6 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Menu,
-  Activity,
 } from 'lucide-react';
 import { Device } from '../types';
 import { ActiveView } from './Sidebar';
@@ -25,9 +24,9 @@ interface HeaderProps {
 }
 
 const VIEW_TITLES: Record<ActiveView, string> = {
-  fleet: 'Semua Perangkat',
+  fleet: 'RSAM Controller',
   map: 'Denah & Heatmap',
-  locator: 'Pelacak Klien / Roaming',
+  locator: 'Pelacak Klien',
   device: 'Detail Router',
 };
 
@@ -46,36 +45,25 @@ export const Header: React.FC<HeaderProps> = ({
   onManualRefresh,
 }) => {
   return (
-    <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-3 sm:px-5 flex items-center justify-between gap-3 shrink-0">
-      {/* Left: Mobile Sidebar Toggle + Contextual Page Title / Device Switcher */}
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header className="sticky top-0 z-30 h-16 bg-[#f2f4f8]/92 backdrop-blur-md border-b border-[#e3e7f0] px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0">
+      {/* Left: Mobile Menu + Chunky Bold Title */}
+      <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileSidebar}
           aria-label="Buka menu navigasi"
-          className="lg:hidden p-1.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer shrink-0"
+          className="lg:hidden w-9 h-9 rounded-full bg-white hover:bg-[#e8ecf4] text-[#333c4d] border border-[#dfe4ef] flex items-center justify-center transition-colors cursor-pointer shrink-0"
         >
           <Menu className="w-4 h-4" aria-hidden="true" />
         </button>
 
-        {/* Compact mobile brand */}
-        <div className="lg:hidden flex items-center gap-1.5 shrink-0">
-          <div className="w-6 h-6 rounded-md bg-blue-600 text-white flex items-center justify-center">
-            <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-          </div>
-          <span className="font-bold text-xs font-mono text-slate-900">
-            RSAM <span className="text-blue-600">NOC</span>
-          </span>
-        </div>
-
-        <h1 className="hidden lg:block text-sm font-bold text-slate-900 tracking-tight truncate">
+        <h1 className="text-lg sm:text-xl font-extrabold text-[#11141c] tracking-tight truncate">
           {VIEW_TITLES[activeView]}
         </h1>
 
-        {/* Device Selector Dropdown - only in Detail Router mode */}
         {activeView === 'device' && (
           <div className="flex items-center gap-2 min-w-0">
-            <span className="hidden lg:inline text-slate-300">/</span>
+            <span className="hidden sm:inline text-[#c3cad9]">/</span>
             <select
               value={activeDeviceId}
               aria-label="Pilih perangkat router aktif"
@@ -83,10 +71,10 @@ export const Header: React.FC<HeaderProps> = ({
                 onSelectDevice(e.target.value);
                 if (activeView !== 'device') onChangeView('device');
               }}
-              className="bg-slate-50 text-xs font-mono text-slate-800 border border-slate-300 rounded-md px-2.5 py-1.5 focus-visible:border-blue-600 max-w-[210px] sm:max-w-[340px] truncate"
+              className="bg-white text-xs font-mono text-[#11141c] border border-[#dfe4ef] rounded-full px-3.5 py-1.5 focus-visible:border-[#4a5568] max-w-[180px] sm:max-w-[320px] truncate"
             >
               {devices.map((d) => (
-                <option key={d.id} value={d.id} className="bg-white text-slate-900">
+                <option key={d.id} value={d.id} className="bg-white text-[#11141c]">
                   {d.name} ({d.host}) {d.group ? `[${d.group}]` : ''}
                 </option>
               ))}
@@ -95,69 +83,64 @@ export const Header: React.FC<HeaderProps> = ({
         )}
       </div>
 
-      {/* Right: Fleet Telemetry Strip, Quick Search, Polling & Refresh */}
+      {/* Right: Clean Light Pills & Minimalist Refresh */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* Fleet Status Strip */}
-        <div className="hidden xl:flex items-center gap-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1">
-          <span className="text-slate-500">Armada:</span>
-          <span className="flex items-center gap-1.5 text-emerald-700 font-semibold tabular-nums">
-            <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
-            {fleetSummary.online} Online
+        <div className="hidden xl:flex items-center gap-2.5 text-xs font-mono bg-white border border-[#e3e7f0] rounded-full px-3.5 py-1.5">
+          <span className="flex items-center gap-1.5 text-[#0e9f77] font-bold tabular-nums">
+            <span className="w-2 h-2 rounded-full bg-[#0e9f77]" aria-hidden="true" />
+            {fleetSummary.online}/{fleetSummary.total} Online
           </span>
           {fleetSummary.offline > 0 && (
-            <span className="flex items-center gap-1.5 text-rose-700 font-semibold border-l border-slate-200 pl-2 tabular-nums">
-              <span className="w-2 h-2 rounded-full bg-rose-500" aria-hidden="true" />
-              {fleetSummary.offline} Offline
+            <span className="flex items-center gap-1.5 text-[#d9385a] font-bold border-l border-[#e3e7f0] pl-2.5 tabular-nums">
+              <span className="w-2 h-2 rounded-full bg-[#d9385a]" aria-hidden="true" />
+              {fleetSummary.offline} Off
             </span>
           )}
-          <span className="text-slate-500 border-l border-slate-200 pl-2 tabular-nums">
-            Avg CPU: <b className="text-slate-800 font-semibold">{fleetSummary.avg_cpu}%</b>
+          <span className="text-[#646d7e] border-l border-[#e3e7f0] pl-2.5 tabular-nums">
+            CPU <b className="text-[#11141c] font-bold">{fleetSummary.avg_cpu}%</b>
           </span>
         </div>
 
-        {/* Search / Command Palette Trigger */}
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 hover:border-slate-300 rounded-md text-xs text-slate-700 transition-colors cursor-pointer"
+          className="flex items-center gap-2 px-3 py-1.5 bg-white hover:bg-[#e8ecf4] border border-[#e3e7f0] rounded-full text-xs text-[#333c4d] transition-colors cursor-pointer"
           title="Buka Pencarian Router (Ctrl+K)"
         >
-          <Search className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
-          <span className="hidden sm:inline font-medium">Cari...</span>
-          <kbd className="hidden sm:inline-block px-1.5 py-0.2 text-[10px] font-mono bg-white text-slate-600 border border-slate-200 rounded">
+          <Search className="w-3.5 h-3.5 text-[#4a5568]" aria-hidden="true" />
+          <span className="hidden sm:inline font-semibold">Cari</span>
+          <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono bg-[#f2f4f8] text-[#646d7e] rounded-full">
             Ctrl+K
           </kbd>
         </button>
 
-        {/* Polling Selector */}
-        <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-xs">
-          <SlidersHorizontal className="w-3 h-3 text-slate-500 hidden sm:inline" aria-hidden="true" />
+        <div className="hidden sm:flex items-center gap-1.5 bg-white border border-[#e3e7f0] rounded-full px-3 py-1.5 text-xs">
+          <SlidersHorizontal className="w-3 h-3 text-[#646d7e]" aria-hidden="true" />
           <select
             value={pollingInterval}
             aria-label="Interval polling otomatis"
             onChange={(e) => onChangePolling(Number(e.target.value))}
-            className="bg-transparent text-[11px] font-mono text-slate-700 font-medium"
+            className="bg-transparent text-[11px] font-mono text-[#333c4d] font-semibold focus:outline-none"
           >
-            <option value={1} className="bg-white text-slate-800">Poll: 1s</option>
-            <option value={2} className="bg-white text-slate-800">Poll: 2s</option>
-            <option value={5} className="bg-white text-slate-800">Poll: 5s</option>
-            <option value={10} className="bg-white text-slate-800">Poll: 10s</option>
-            <option value={0} className="bg-white text-slate-800">Pause</option>
+            <option value={1}>1s</option>
+            <option value={2}>2s</option>
+            <option value={5}>5s</option>
+            <option value={10}>10s</option>
+            <option value={0}>Pause</option>
           </select>
         </div>
 
-        {/* Manual Refresh Button */}
         {onManualRefresh && (
           <button
             type="button"
             onClick={onManualRefresh}
             aria-label="Refresh data sekarang"
-            className={`p-1.5 text-slate-600 hover:text-blue-600 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 rounded-md transition-colors cursor-pointer ${
-              isRefreshing ? 'animate-spin text-blue-600' : ''
+            className={`w-9 h-9 rounded-full flex items-center justify-center text-[#11141c] hover:bg-white border border-transparent hover:border-[#e3e7f0] transition-colors cursor-pointer ${
+              isRefreshing ? 'animate-spin text-[#4a5568]' : ''
             }`}
             title="Refresh Data Sekarang"
           >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
           </button>
         )}
       </div>
