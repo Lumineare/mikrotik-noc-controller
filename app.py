@@ -28,6 +28,7 @@ import math
 import shutil
 import subprocess
 import tempfile
+import atexit
 
 import routeros_api
 from fastapi import FastAPI, HTTPException, Query, status, Header, UploadFile, File, Form
@@ -418,14 +419,14 @@ def sanitize_device(d: dict) -> dict:
     }
 
 
-_DEVICE_LOCKS: dict[str, threading.Lock] = {}
+_DEVICE_LOCKS: dict[str, threading.RLock] = {}
 _META_LOCK = threading.Lock()
 
 
-def get_device_lock(host: str) -> threading.Lock:
+def get_device_lock(host: str) -> threading.RLock:
     with _META_LOCK:
         if host not in _DEVICE_LOCKS:
-            _DEVICE_LOCKS[host] = threading.Lock()
+            _DEVICE_LOCKS[host] = threading.RLock()
         return _DEVICE_LOCKS[host]
 
 
@@ -522,36 +523,132 @@ def api_auth_logout(authorization: str | None = Header(None)):
     return {"status": "ok", "message": "Sesi berhasil ditutup"}
 
 
-# ---------------------------------------------------------------- connection
+# ---------------------------------------------------------------- connection (Persistent Pool)
+# Menyimpan 1 koneksi API RouterOS persisten per AP supaya tidak login/logout berulang
+# setiap 2s/30s (menghilangkan spam log "user API logged in/out" di MikroTik).
+_MT_CONN_POOL: dict[tuple[str, int, str, str], routeros_api.RouterOsApiPool] = {}
+_MT_CONN_POOL_LOCK = threading.Lock()
+_MT_PERSISTENT_ENABLED = os.getenv("MT_PERSISTENT_API", "1").strip().lower() not in ("0", "false", "no")
+
+
+def invalidate_mt_connection(host: str | None = None):
+    """Tutup & buang koneksi persisten untuk 1 host (atau semua host saat shutdown)."""
+    to_close: list[routeros_api.RouterOsApiPool] = []
+    with _MT_CONN_POOL_LOCK:
+        if host is None:
+            to_close = list(_MT_CONN_POOL.values())
+            _MT_CONN_POOL.clear()
+        else:
+            host_norm = host.strip()
+            for k in [k for k in _MT_CONN_POOL if k[0] == host_norm]:
+                p = _MT_CONN_POOL.pop(k, None)
+                if p is not None:
+                    to_close.append(p)
+    for p in to_close:
+        try:
+            p.disconnect()
+        except Exception:
+            pass
+
+
+atexit.register(invalidate_mt_connection)
+
+
 class MT:
-    def __init__(self, device: dict | str | None = None):
+    def __init__(self, device: dict | str | None = None, timeout: float | None = None, persistent: bool | None = None):
         if isinstance(device, str):
             self.cfg = get_device(device)
         elif isinstance(device, dict):
             self.cfg = device
         else:
             self.cfg = get_device(None)
+        self.timeout = float(timeout if timeout is not None else os.getenv("MT_TIMEOUT", "5"))
+        self.persistent = _MT_PERSISTENT_ENABLED if persistent is None else bool(persistent)
         self.pool = None
         self.api = None
+        self._lock = None
+        self._pool_key: tuple[str, int, str, str] | None = None
+        self.reused = False
 
     def __enter__(self):
-        self.pool = routeros_api.RouterOsApiPool(
-            self.cfg["host"],
-            username=self.cfg.get("user", "API"),
-            password=self.cfg.get("pass", ""),
-            port=int(self.cfg.get("port", 8728)),
-            plaintext_login=True,
-        )
-        self.pool.set_timeout(float(os.getenv("MT_TIMEOUT", "5")))
-        self.api = self.pool.get_api()
-        return self
+        host = str(self.cfg.get("host", "")).strip()
+        port = int(self.cfg.get("port", 8728))
+        user = str(self.cfg.get("user", "API"))
+        pwd = str(self.cfg.get("pass", ""))
+        key = (host, port, user, pwd)
+        self._pool_key = key
 
-    def __exit__(self, *exc):
+        self._lock = get_device_lock(host)
+        self._lock.acquire()
         try:
-            if self.pool:
-                self.pool.disconnect()
+            if self.persistent:
+                with _MT_CONN_POOL_LOCK:
+                    cached = _MT_CONN_POOL.get(key)
+                if cached is not None and getattr(cached, "connected", False):
+                    try:
+                        cached.set_timeout(self.timeout)
+                        self.pool = cached
+                        self.api = cached.get_api()
+                        self.reused = True
+                        return self
+                    except Exception:
+                        with _MT_CONN_POOL_LOCK:
+                            if _MT_CONN_POOL.get(key) is cached:
+                                _MT_CONN_POOL.pop(key, None)
+                        try:
+                            cached.disconnect()
+                        except Exception:
+                            pass
+
+            pool = routeros_api.RouterOsApiPool(
+                host,
+                username=user,
+                password=pwd,
+                port=port,
+                plaintext_login=True,
+            )
+            pool.set_timeout(self.timeout)
+            api = pool.get_api()
+            self.pool = pool
+            self.api = api
+            self.reused = False
+
+            if self.persistent:
+                with _MT_CONN_POOL_LOCK:
+                    old = _MT_CONN_POOL.get(key)
+                    _MT_CONN_POOL[key] = pool
+                if old is not None and old is not pool:
+                    try:
+                        old.disconnect()
+                    except Exception:
+                        pass
+            return self
         except Exception:
-            pass
+            self._lock.release()
+            self._lock = None
+            raise
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            should_drop = (
+                not self.persistent
+                or exc_type is not None
+                or not getattr(self.pool, "connected", False)
+            )
+            if should_drop:
+                if self.persistent and self._pool_key is not None:
+                    with _MT_CONN_POOL_LOCK:
+                        if _MT_CONN_POOL.get(self._pool_key) is self.pool:
+                            _MT_CONN_POOL.pop(self._pool_key, None)
+                if self.pool is not None:
+                    try:
+                        self.pool.disconnect()
+                    except Exception:
+                        pass
+        finally:
+            if self._lock is not None:
+                self._lock.release()
+                self._lock = None
 
     def resource(self, path):
         return self.api.get_resource(path)
@@ -1545,20 +1642,14 @@ def _probe_single_device_unified(d: dict, need_eth: bool = False, retry_on_fail:
     last_err = ""
     meta_hit = cached_meta is not None
 
-    attempts = 2 if retry_on_fail else 1
+    # Selalu izinkan 1 retry cepat jika socket persisten lama putus (mis. AP habis reboot)
+    attempts = 2
     for attempt in range(attempts):
-        pool = None
+        was_reused = False
         try:
-            with get_device_lock(host):
-                pool = routeros_api.RouterOsApiPool(
-                    host,
-                    username=user,
-                    password=pwd,
-                    port=port,
-                    plaintext_login=True,
-                )
-                pool.set_timeout(2.0)
-                api = pool.get_api()
+            with MT(d, timeout=2.0) as mt:
+                was_reused = mt.reused
+                api = mt.api
                 res = api.get_resource("/system/resource").get()
                 if res:
                     online = True
@@ -1613,14 +1704,14 @@ def _probe_single_device_unified(d: dict, need_eth: bool = False, retry_on_fail:
             break
         except Exception as e:
             last_err = f"{type(e).__name__}: {e}"
-            if attempt == 0 and attempts > 1:
-                time.sleep(1.0)
-        finally:
-            if pool is not None:
-                try:
-                    pool.disconnect()
-                except Exception:
-                    pass
+            if attempt == 0:
+                if was_reused:
+                    # Socket persisten basi -> langsung reconnect tanpa delay panjang
+                    continue
+                if retry_on_fail:
+                    time.sleep(1.0)
+                    continue
+            break
 
     if not api_online:
         # Fallback: konfirmasi port TCP 8728 terbuka untuk status dashboard meski auth gagal
@@ -1882,6 +1973,7 @@ def update_device(device_id: str, data: DeviceUpdate):
     next_port = int(data.port) if data.port is not None else int(target.get("port", 8728))
     _ensure_unique_host(devs, next_host, next_port, exclude_id=device_id)
 
+    old_host = target.get("host", "")
     if data.name is not None:
         target["name"] = data.name.strip()
     if data.host is not None:
@@ -1899,6 +1991,9 @@ def update_device(device_id: str, data: DeviceUpdate):
             d["is_default"] = (d["id"] == device_id)
 
     save_devices(devs)
+    invalidate_mt_connection(old_host)
+    if next_host != old_host:
+        invalidate_mt_connection(next_host)
     return {"ok": True, "device": sanitize_device(target)}
 
 
@@ -1920,6 +2015,7 @@ def delete_device(device_id: str):
     if target.get("is_default") and devs:
         devs[0]["is_default"] = True
     save_devices(devs)
+    invalidate_mt_connection(target.get("host"))
     return {"ok": True, "deleted_id": device_id}
 
 
@@ -4465,17 +4561,8 @@ def get_fleet_known_bssids() -> dict[str, dict]:
 
         def fetch_dev_bssid(d):
             try:
-                pool = routeros_api.RouterOsApiPool(
-                    d["host"],
-                    username=d.get("user", "API"),
-                    password=d.get("pass", ""),
-                    port=int(d.get("port", 8728)),
-                    plaintext_login=True,
-                )
-                pool.set_timeout(1.2)
-                api = pool.get_api()
-                wl = api.get_resource("/interface/wireless").get()
-                pool.disconnect()
+                with MT(d, timeout=1.5) as mt:
+                    wl = mt.resource("/interface/wireless").get()
                 return [
                     (w.get("mac-address"), d["id"], d["name"], w.get("name"), w.get("ssid"))
                     for w in wl
