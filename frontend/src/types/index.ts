@@ -942,8 +942,99 @@ export interface FleetAuditResponse {
   devices: FleetAuditDevice[];
 }
 
+export interface FleetAiProposalDevice {
+  id: string;
+  name: string;
+  host: string;
+  online: boolean;
+}
+
+export interface FleetAiProposal {
+  proposal_id: string;
+  action:
+    | 'sync_password_from_majority'
+    | 'rotate_password'
+    | 'create_ssid'
+    | 'rename_ssid'
+    | 'delete_ssid'
+    | 'enable_radio'
+    | 'disable_radio'
+    | 'set_vlan'
+    | 'add_bridge_port'
+    | 'harden_services';
+  action_label: string;
+  title: string;
+  summary: string;
+  risk: 'low' | 'medium' | 'high';
+  devices: FleetAiProposalDevice[];
+  device_ids: string[];
+  params: Record<string, any>;
+  requires_password_input?: boolean;
+  optional_password_input?: boolean;
+  status: 'pending' | 'executed' | 'partial' | 'failed' | 'rejected';
+  created_at?: number;
+  last_result?: FleetAiActionExecuteResponse;
+}
+
+export interface AiChatSession {
+  session_id: string;
+  title: string;
+  message_count: number;
+  created_at: number;
+  updated_at: number;
+  updated_at_str: string;
+}
+
+export interface AiMemoryItem {
+  id: number;
+  category: 'exception' | 'rule' | 'preference' | 'note';
+  content: string;
+  source: 'manual' | 'ai' | 'user';
+  created_at: number;
+  updated_at: number;
+  updated_at_str: string;
+}
+
+export interface FleetAiStoredMessage {
+  id?: number;
+  sender: 'user' | 'ai';
+  text: string;
+  time: string;
+  engine?: string;
+  didScan?: boolean;
+  proposals?: FleetAiProposal[];
+  savedMemories?: AiMemoryItem[];
+}
+
+export interface FleetAiActionResultItem {
+  device_id: string;
+  device_name: string;
+  host: string;
+  status: 'ok' | 'skipped' | 'error';
+  actions: string[];
+  message: string;
+}
+
+export interface FleetAiActionExecuteResponse {
+  ok: boolean;
+  proposal_id: string;
+  action: string;
+  dry_run: boolean;
+  status: 'pending' | 'executed' | 'partial' | 'failed' | 'rejected';
+  note: string;
+  summary: {
+    total: number;
+    success: number;
+    skipped: number;
+    failed: number;
+  };
+  results: FleetAiActionResultItem[];
+  audit?: FleetAuditResponse | null;
+}
+
 export interface FleetAiChatResponse {
   ok: boolean;
+  session_id: string;
   reply: string;
   timestamp: string;
   engine: string;
@@ -952,6 +1043,9 @@ export interface FleetAiChatResponse {
   scanned_at?: number;
   scanned_at_str?: string;
   audit?: FleetAuditResponse | null;
+  proposed_actions?: FleetAiProposal[];
+  saved_memories?: AiMemoryItem[];
+  memories?: AiMemoryItem[] | null;
 }
 
 

@@ -178,6 +178,52 @@ def init_noc_db():
                 updated_at REAL NOT NULL
             )
         """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS ai_chat_sessions (
+                session_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS ai_chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                text TEXT NOT NULL,
+                time_str TEXT,
+                engine TEXT,
+                did_scan INTEGER DEFAULT 0,
+                proposals_json TEXT,
+                memories_saved_json TEXT,
+                created_at REAL NOT NULL
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS ai_action_proposals (
+                proposal_id TEXT PRIMARY KEY,
+                session_id TEXT,
+                status TEXT NOT NULL DEFAULT 'pending',
+                payload_json TEXT NOT NULL,
+                result_json TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS ai_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL DEFAULT 'note',
+                content TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ai_sessions_upd ON ai_chat_sessions (updated_at DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ai_msgs_sess ON ai_chat_messages (session_id, id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ai_mem_upd ON ai_memories (updated_at DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_dev ON fleet_telemetry (device_id, timestamp)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON fleet_telemetry (timestamp)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_alerts_time ON alert_history (created_at DESC)")
@@ -5025,10 +5071,20 @@ class FleetAuditScanReq(BaseModel):
 
 class FleetAiChatReq(BaseModel):
     message: str
+    session_id: str | None = None
     model: str | None = None
     history: list[dict] = Field(default_factory=list)
     auto_scan: bool = True
     force_scan: bool = False
+
+
+class AiSessionCreateReq(BaseModel):
+    title: str | None = None
+
+
+class AiMemoryCreateReq(BaseModel):
+    category: str = "note"  # exception | rule | preference | note
+    content: str
 
 
 def _audit_single_ap(d: dict) -> dict:
@@ -5224,6 +5280,50 @@ def run_fleet_audit(device_ids: list[str] | None = None) -> dict:
         with ThreadPoolExecutor(max_workers=min(16, max(1, len(targets)))) as ex:
             results = list(ex.map(_audit_single_ap, targets))
 
+    snapshot = _finalize_fleet_audit(results, t0)
+    if not device_ids:
+        with _FLEET_AUDIT_LOCK:
+            global _FLEET_AUDIT_CACHE
+            _FLEET_AUDIT_CACHE = snapshot
+    return snapshot
+
+
+def _refresh_fleet_audit_subset(device_ids: list[str]) -> dict | None:
+    """Scan ulang hanya AP yang baru diubah, lalu hitung ulang ringkasan audit keseluruhan."""
+    global _FLEET_AUDIT_CACHE
+    with _FLEET_AUDIT_LOCK:
+        cached = _FLEET_AUDIT_CACHE
+    if not cached or not cached.get("devices"):
+        return run_fleet_audit()
+
+    t0 = time.time()
+    all_devs = {d["id"]: d for d in load_devices()}
+    targets = [all_devs[did] for did in device_ids if did in all_devs]
+    if not targets:
+        return cached
+
+    with ThreadPoolExecutor(max_workers=min(10, len(targets))) as ex:
+        fresh_list = list(ex.map(_audit_single_ap, targets))
+    fresh_by_id = {r["device_id"]: r for r in fresh_list}
+
+    merged: list[dict] = []
+    for old_ap in cached["devices"]:
+        did = old_ap["device_id"]
+        if did in fresh_by_id:
+            merged.append(fresh_by_id[did])
+        else:
+            # Copy dasar tanpa issue lama agar dihitung ulang bersih
+            copy_ap = dict(old_ap)
+            copy_ap["issues"] = [] if copy_ap["online"] else list(old_ap.get("issues") or [])
+            merged.append(copy_ap)
+
+    snapshot = _finalize_fleet_audit(merged, t0)
+    with _FLEET_AUDIT_LOCK:
+        _FLEET_AUDIT_CACHE = snapshot
+    return snapshot
+
+
+def _finalize_fleet_audit(results: list[dict], t0: float) -> dict:
     online_devs = [r for r in results if r["online"]]
     online_count = len(online_devs)
 
@@ -5513,10 +5613,6 @@ def run_fleet_audit(device_ids: list[str] | None = None) -> dict:
         "ssid_baselines": ssid_baselines,
         "devices": results,
     }
-    if not device_ids:
-        with _FLEET_AUDIT_LOCK:
-            global _FLEET_AUDIT_CACHE
-            _FLEET_AUDIT_CACHE = snapshot
     return snapshot
 
 
@@ -5589,7 +5685,7 @@ def _build_fleet_audit_prompt(audit: dict) -> str:
                 for i in d["issues"]
                 if i["severity"] in ("critical", "warning")
             )
-            lines.append(f"- {d['device_name']} ({d['host']} | {d['board']} | ROS {d['version']})")
+            lines.append(f"- {d['device_name']} [id={d['device_id']}] ({d['host']} | {d['board']} | ROS {d['version']})")
             lines.append(f"  Radio: {' | '.join(wl_brief) if wl_brief else '(tidak ada)'}")
             lines.append(f"  Temuan: {iss_brief}")
 
@@ -5602,16 +5698,46 @@ def _build_fleet_audit_prompt(audit: dict) -> str:
             ssids_u = sorted({w["ssid"] for w in d["wireless"] if w["ssid"] and not w["disabled"]})
             info_cnt = d["info_count"]
             note = f" (info:{info_cnt})" if info_cnt else ""
-            compact_clean.append(f"{d['device_name']}({d['host']}): {', '.join(ssids_u)}{note}")
+            compact_clean.append(f"{d['device_name']} [id={d['device_id']}] ({d['host']}): {', '.join(ssids_u)}{note}")
         lines.append("\n".join(f"- {c}" for c in compact_clean))
 
+    memories = db_list_ai_memories()
+    if memories:
+        lines.append("")
+        lines.append("=== MEMORI PERMANEN & ATURAN KHUSUS DARI USER (WAJIB DIPATUHI) ===")
+        for m in memories[:40]:
+            lines.append(f"- [{m['category'].upper()}] {m['content']}")
+
     lines.extend([
+        "",
+        "=== KEMAMPUAN MEMORI PERMANEN AI ===",
+        "Jika user menyampaikan aturan tetap, pengecualian AP tertentu, atau preferensi yang perlu kamu ingat untuk seterusnya (misal: 'ingat ya...', 'catat...', 'AP Kasir memang khusus RSAM Kasir jangan diubah', 'jangan matikan Winbox'), simpan otomatis dengan menambahkan blok ```json-memory ... ``` di akhir jawaban:",
+        '[{"category": "exception"|"rule"|"preference"|"note", "content": "Ringkasan aturan singkat & jelas"}]',
+        "JANGAN simpan pertanyaan biasa atau fakta sementara; simpan HANYA aturan/pengecualian/preferensi jangka panjang dari user.",
+        "",
+        "=== KEMAMPUAN PUSH KONFIGURASI (DENGAN PERSETUJUAN USER) ===",
+        "Kamu BISA mengusulkan aksi push konfigurasi yang nantinya akan ditampilkan sebagai KARTU PERSETUJUAN di UI (tidak ada perubahan yang dieksekusi sebelum user klik 'Setujui & Push').",
+        "Usulkan aksi HANYA jika user meminta perbaikan/push/perubahan setting (misal: 'perbaiki', 'push', 'samakan password', 'pasang password', 'tambah SSID', 'ganti/rapikan SSID', 'hapus SSID', 'aktifkan radio', 'matikan telnet/ftp', 'hardening', 'buatkan rencana push').",
+        "Jika mengusulkan aksi, letakkan blok JSON valid di PALING AKHIR jawaban menggunakan fence tepat ```json-actions ... ``` dengan struktur array objek:",
+        '[{"action": "...", "title": "Judul singkat bahasa Indonesia", "summary": "Penjelasan singkat dampak perubahan", "device_ids": ["id-ap-1", "id-ap-2"], "params": { ... }}]',
+        "Daftar action yang diizinkan dan field params-nya:",
+        '- "sync_password_from_majority": {"target_ssid": "RSU Anwar Medika"} -> menyalin password standar mayoritas dari AP referensi secara aman di server (JANGAN isi password teks, server yang salin!).',
+        '- "rotate_password": {"target_ssid": "RSU Anwar Medika"} -> mengganti ke password baru (user akan mengisi password sendiri di kartu persetujuan).',
+        '- "create_ssid": {"target_ssid": "Nama SSID", "bands": ["2g","5g"], "security_mode": "password"|"open", "copy_password_from_ssid": "RSU Anwar Medika" (opsional, salin sandi mayoritas), "vlan_mode": "use-tag"|"no-tag", "vlan_id": 20, "add_bridge": true, "bridge_name": "bridge1"}',
+        '- "rename_ssid": {"target_ssid": "SSID Lama", "new_ssid": "SSID Baru", "copy_password_from_ssid": "RSU Anwar Medika" (opsional)}',
+        '- "delete_ssid": {"target_ssid": "Nama Virtual SSID", "remove_unused_profile": true} -> hanya menghapus Virtual AP (radio master otomatis aman dilewati).',
+        '- "enable_radio": {"interface_names": ["wlan1"]} -> mengaktifkan radio wireless yang disabled.',
+        '- "disable_radio": {"interface_names": ["wlan3"]} -> menonaktifkan radio wireless tertentu.',
+        '- "set_vlan": {"target_ssid": "RSU Anwar Medika", "vlan_mode": "use-tag"|"no-tag", "vlan_id": 20}',
+        '- "add_bridge_port": {"interface_names": ["wlan3"], "bridge_name": "bridge1"}',
+        '- "harden_services": {"disable_services": ["telnet","ftp","www"], "disable_dns_remote": false}',
+        "PENTING: Gunakan PERSIS nilai `id=...` untuk `device_ids` (HANYA AP online). Jangan pernah menyertakan AP offline di `device_ids`. Jangan tampilkan JSON mentah di luar blok ```json-actions```.",
         "",
         "=== ATURAN MENJAWAB ===",
         "1. Gunakan bahasa Indonesia yang jelas, ramah, rapi (gunakan bullet/numbering/bold bila membantu), dan langsung ke inti.",
         "2. Jawaban HARUS 100% berdasar data scan di atas. Jangan pernah mengarang nama AP, IP, SSID, atau status password.",
         "3. Saat ditanya soal password: jelaskan apakah password sudah terset/belum dan apakah hash-nya sama atau berbeda dengan mayoritas AP. Ingatkan secara singkat bahwa demi keamanan sistem hanya menyimpan hash 6-karakter (bukan teks sandi asli).",
-        "4. Jika ditemukan kekurangan SSID/password, berikan rekomendasi langkah perbaikan praktis (misalnya gunakan fitur 'Sinkronisasi Wi-Fi Massal' di dashboard untuk tambah SSID, ganti SSID & sandi, atau samakan password serentak, serta berikan perintah CLI MikroTik jika diminta).",
+        "4. Jika mengusulkan kartu push, jelaskan singkat apa yang akan diubah dan ingatkan user untuk mengecek (bisa klik Simulasi dulu) lalu menekan tombol **Setujui & Push** di kartu di bawah pesan ini.",
         "5. Jika user bertanya tentang satu AP tertentu, sebutkan detail lengkap seluruh radio, SSID, status password, VLAN, dan kekurangannya.",
     ])
     return "\n".join(lines)
@@ -5728,12 +5854,983 @@ def api_scan_fleet_audit(req: FleetAuditScanReq | None = None):
     return run_fleet_audit(device_ids=dids)
 
 
+# ---- Persistent SQLite Storage for AI Sessions, Messages, Proposals & Long-Term Memory ----
+_VALID_MEMORY_CATS = {"exception", "rule", "preference", "note"}
+
+
+def db_list_ai_memories() -> list[dict]:
+    with _DB_LOCK:
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, category, content, source, created_at, updated_at FROM ai_memories ORDER BY updated_at DESC, id DESC"
+            ).fetchall()
+            conn.close()
+            out = []
+            for r in rows:
+                ts = float(r["updated_at"] or r["created_at"] or 0)
+                out.append({
+                    "id": r["id"],
+                    "category": r["category"] or "note",
+                    "content": r["content"],
+                    "source": r["source"] or "manual",
+                    "created_at": r["created_at"],
+                    "updated_at": ts,
+                    "updated_at_str": datetime.datetime.fromtimestamp(ts).strftime("%d/%m %H:%M") if ts else "",
+                })
+            return out
+        except Exception:
+            return []
+
+
+def db_add_ai_memory(content: str, category: str = "note", source: str = "manual") -> dict | None:
+    text = re.sub(r"\s+", " ", (content or "").strip())
+    if len(text) < 4:
+        return None
+    cat = (category or "note").strip().lower()
+    if cat not in _VALID_MEMORY_CATS:
+        cat = "note"
+    now = time.time()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.row_factory = sqlite3.Row
+        existing = conn.execute(
+            "SELECT id, category, content, source, created_at, updated_at FROM ai_memories WHERE LOWER(content) = LOWER(?)",
+            (text,),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE ai_memories SET category = ?, updated_at = ? WHERE id = ?",
+                (cat, now, existing["id"]),
+            )
+            conn.commit()
+            mid = existing["id"]
+            created_at = existing["created_at"]
+            src = existing["source"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO ai_memories (category, content, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (cat, text[:400], source, now, now),
+            )
+            conn.commit()
+            mid = cur.lastrowid
+            created_at = now
+            src = source
+        conn.close()
+    return {
+        "id": mid,
+        "category": cat,
+        "content": text[:400],
+        "source": src,
+        "created_at": created_at,
+        "updated_at": now,
+        "updated_at_str": datetime.datetime.fromtimestamp(now).strftime("%d/%m %H:%M"),
+    }
+
+
+def db_delete_ai_memory(memory_id: int) -> bool:
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        cur = conn.execute("DELETE FROM ai_memories WHERE id = ?", (memory_id,))
+        conn.commit()
+        deleted = cur.rowcount > 0
+        conn.close()
+    return deleted
+
+
+def db_create_ai_session(title: str | None = None) -> dict:
+    sid = f"sess_{secrets.token_hex(6)}"
+    now = time.time()
+    ttl = (title or "").strip()[:80] or "Sesi Audit Baru"
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.execute(
+            "INSERT INTO ai_chat_sessions (session_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (sid, ttl, now, now),
+        )
+        conn.commit()
+        conn.close()
+    return {
+        "session_id": sid,
+        "title": ttl,
+        "message_count": 0,
+        "created_at": now,
+        "updated_at": now,
+        "updated_at_str": datetime.datetime.fromtimestamp(now).strftime("%d/%m %H:%M"),
+    }
+
+
+def db_ensure_ai_session(session_id: str | None = None, first_msg: str | None = None) -> str:
+    now = time.time()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.row_factory = sqlite3.Row
+        if session_id:
+            row = conn.execute(
+                "SELECT session_id, title FROM ai_chat_sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row:
+                if first_msg and row["title"] in ("Sesi Audit Baru", "Sesi Utama"):
+                    new_title = re.sub(r"\s+", " ", first_msg.strip())[:56]
+                    if len(first_msg.strip()) > 56:
+                        new_title += "…"
+                    conn.execute(
+                        "UPDATE ai_chat_sessions SET title = ?, updated_at = ? WHERE session_id = ?",
+                        (new_title, now, session_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE ai_chat_sessions SET updated_at = ? WHERE session_id = ?",
+                        (now, session_id),
+                    )
+                conn.commit()
+                conn.close()
+                return session_id
+        else:
+            latest = conn.execute(
+                "SELECT session_id, title FROM ai_chat_sessions ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+            if latest:
+                sid = latest["session_id"]
+                if first_msg and latest["title"] in ("Sesi Audit Baru", "Sesi Utama"):
+                    new_title = re.sub(r"\s+", " ", first_msg.strip())[:56]
+                    if len(first_msg.strip()) > 56:
+                        new_title += "…"
+                    conn.execute(
+                        "UPDATE ai_chat_sessions SET title = ?, updated_at = ? WHERE session_id = ?",
+                        (new_title, now, sid),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE ai_chat_sessions SET updated_at = ? WHERE session_id = ?",
+                        (now, sid),
+                    )
+                conn.commit()
+                conn.close()
+                return sid
+
+        sid = session_id or f"sess_{secrets.token_hex(6)}"
+        title = "Sesi Utama"
+        if first_msg:
+            title = re.sub(r"\s+", " ", first_msg.strip())[:56]
+            if len(first_msg.strip()) > 56:
+                title += "…"
+        conn.execute(
+            "INSERT OR REPLACE INTO ai_chat_sessions (session_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (sid, title, now, now),
+        )
+        conn.commit()
+        conn.close()
+        return sid
+
+
+def db_list_ai_sessions(limit: int = 25) -> list[dict]:
+    with _DB_LOCK:
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT s.session_id, s.title, s.created_at, s.updated_at,
+                       (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.session_id = s.session_id) AS msg_cnt
+                FROM ai_chat_sessions s
+                ORDER BY s.updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            conn.close()
+            out = []
+            for r in rows:
+                ts = float(r["updated_at"] or r["created_at"] or 0)
+                out.append({
+                    "session_id": r["session_id"],
+                    "title": r["title"],
+                    "message_count": r["msg_cnt"],
+                    "created_at": r["created_at"],
+                    "updated_at": ts,
+                    "updated_at_str": datetime.datetime.fromtimestamp(ts).strftime("%d/%m %H:%M") if ts else "",
+                })
+            return out
+        except Exception:
+            return []
+
+
+def db_delete_ai_session(session_id: str) -> bool:
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.execute("DELETE FROM ai_chat_messages WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM ai_action_proposals WHERE session_id = ?", (session_id,))
+        cur = conn.execute("DELETE FROM ai_chat_sessions WHERE session_id = ?", (session_id,))
+        conn.commit()
+        ok = cur.rowcount > 0
+        conn.close()
+    return ok
+
+
+def db_save_ai_message(
+    session_id: str,
+    sender: str,
+    text: str,
+    time_str: str = "",
+    engine: str | None = None,
+    did_scan: bool = False,
+    proposals: list[dict] | None = None,
+    memories_saved: list[dict] | None = None,
+):
+    now = time.time()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.execute(
+            """
+            INSERT INTO ai_chat_messages
+            (session_id, sender, text, time_str, engine, did_scan, proposals_json, memories_saved_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                sender,
+                text,
+                time_str or datetime.datetime.fromtimestamp(now).strftime("%H:%M"),
+                engine or "",
+                1 if did_scan else 0,
+                json.dumps(proposals, ensure_ascii=False) if proposals else None,
+                json.dumps(memories_saved, ensure_ascii=False) if memories_saved else None,
+                now,
+            ),
+        )
+        conn.execute("UPDATE ai_chat_sessions SET updated_at = ? WHERE session_id = ?", (now, session_id))
+        conn.commit()
+        conn.close()
+
+
+def db_get_ai_session_messages(session_id: str, limit: int = 120) -> list[dict]:
+    with _DB_LOCK:
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT id, sender, text, time_str, engine, did_scan, proposals_json, memories_saved_json, created_at
+                FROM ai_chat_messages
+                WHERE session_id = ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (session_id, limit),
+            ).fetchall()
+
+            # Ambil status & hasil terakhir dari seluruh proposal dalam sesi ini
+            prop_rows = conn.execute(
+                "SELECT proposal_id, status, result_json FROM ai_action_proposals WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            conn.close()
+
+            prop_state: dict[str, tuple[str, dict | None]] = {}
+            for pr in prop_rows:
+                parsed_res = None
+                if pr["result_json"]:
+                    try:
+                        parsed_res = json.loads(pr["result_json"])
+                    except Exception:
+                        parsed_res = None
+                prop_state[pr["proposal_id"]] = (pr["status"], parsed_res)
+
+            out = []
+            for r in rows:
+                props = []
+                if r["proposals_json"]:
+                    try:
+                        props = json.loads(r["proposals_json"]) or []
+                    except Exception:
+                        props = []
+                for p in props:
+                    pid = p.get("proposal_id")
+                    if pid in prop_state:
+                        p["status"] = prop_state[pid][0]
+                        if prop_state[pid][1]:
+                            p["last_result"] = prop_state[pid][1]
+                mems = []
+                if r["memories_saved_json"]:
+                    try:
+                        mems = json.loads(r["memories_saved_json"]) or []
+                    except Exception:
+                        mems = []
+                out.append({
+                    "id": r["id"],
+                    "sender": r["sender"],
+                    "text": r["text"],
+                    "time": r["time_str"] or "",
+                    "engine": r["engine"] or None,
+                    "didScan": bool(r["did_scan"]),
+                    "proposals": props,
+                    "savedMemories": mems,
+                })
+            return out
+        except Exception:
+            return []
+
+
+def db_save_ai_proposal(proposal: dict, session_id: str | None = None):
+    now = time.time()
+    with _DB_LOCK:
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO ai_action_proposals
+                (proposal_id, session_id, status, payload_json, result_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (
+                    proposal["proposal_id"],
+                    session_id or "",
+                    proposal.get("status", "pending"),
+                    json.dumps(proposal, ensure_ascii=False),
+                    float(proposal.get("created_at") or now),
+                    now,
+                ),
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[AI] db_save_ai_proposal error: {e}")
+
+
+def db_load_ai_proposal(proposal_id: str) -> dict | None:
+    with _DB_LOCK:
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT status, payload_json FROM ai_action_proposals WHERE proposal_id = ?",
+                (proposal_id,),
+            ).fetchone()
+            conn.close()
+            if not row:
+                return None
+            prop = json.loads(row["payload_json"])
+            prop["status"] = row["status"]
+            return prop
+        except Exception:
+            return None
+
+
+def db_update_ai_proposal(proposal_id: str, status: str, result_payload: dict | None = None):
+    now = time.time()
+    with _DB_LOCK:
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            if result_payload is not None:
+                conn.execute(
+                    "UPDATE ai_action_proposals SET status = ?, result_json = ?, updated_at = ? WHERE proposal_id = ?",
+                    (status, json.dumps(result_payload, ensure_ascii=False), now, proposal_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE ai_action_proposals SET status = ?, updated_at = ? WHERE proposal_id = ?",
+                    (status, now, proposal_id),
+                )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[AI] db_update_ai_proposal error: {e}")
+
+
+def _extract_and_save_memories(raw_reply: str, user_msg: str) -> tuple[str, list[dict]]:
+    """Ekstrak blok ```json-memory``` dari balasan AI (+ deteksi instruksi eksplisit 'ingat:'/'catat:')."""
+    saved: list[dict] = []
+    pattern = re.compile(r"```json-memory\s*([\s\S]*?)```", re.IGNORECASE)
+    matches = list(pattern.finditer(raw_reply or ""))
+    for m in matches:
+        blob = (m.group(1) or "").strip()
+        try:
+            parsed = json.loads(blob)
+            if isinstance(parsed, dict):
+                parsed = [parsed]
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if not isinstance(item, dict):
+                        continue
+                    content = str(item.get("content") or "").strip()
+                    cat = str(item.get("category") or "note").strip().lower()
+                    rec = db_add_ai_memory(content, category=cat, source="ai")
+                    if rec:
+                        saved.append(rec)
+        except Exception as e:
+            print(f"[AI] Failed parsing json-memory block: {e}")
+
+    clean_text = pattern.sub("", raw_reply or "").strip()
+
+    # Fallback deterministik jika user menulis eksplisit "ingat ..." / "catat ..." dan AI tidak mengeluarkan blok
+    if not saved and user_msg:
+        m_exp = re.match(r"^(?:tolong\s+)?(?:ingat|catat|simpan\s+di\s+memori|remember)(?:\s+ya)?\s*[:,\-]?\s*(.+)$", user_msg.strip(), re.IGNORECASE)
+        if m_exp:
+            fact = m_exp.group(1).strip()
+            if len(fact) >= 6:
+                cat = "exception" if any(k in fact.lower() for k in ("jangan", "khusus", "sengaja", "biarkan", "kecuali")) else "rule"
+                rec = db_add_ai_memory(fact, category=cat, source="user")
+                if rec:
+                    saved.append(rec)
+
+    return clean_text, saved
+
+
+# ---- AI Action Proposals & Human-in-the-Loop Approval Store ----
+_AI_PROPOSALS_LOCK = threading.Lock()
+_AI_PROPOSALS_STORE: dict[str, dict] = {}
+_AI_PROPOSAL_TTL_SEC = 1800  # 30 menit
+
+_ALLOWED_AI_PUSH_ACTIONS = {
+    "sync_password_from_majority",
+    "rotate_password",
+    "create_ssid",
+    "rename_ssid",
+    "delete_ssid",
+    "enable_radio",
+    "disable_radio",
+    "set_vlan",
+    "add_bridge_port",
+    "harden_services",
+}
+
+_AI_ACTION_RISK = {
+    "sync_password_from_majority": "medium",
+    "rotate_password": "medium",
+    "create_ssid": "low",
+    "rename_ssid": "medium",
+    "delete_ssid": "high",
+    "enable_radio": "low",
+    "disable_radio": "high",
+    "set_vlan": "medium",
+    "add_bridge_port": "low",
+    "harden_services": "low",
+}
+
+_AI_ACTION_LABELS = {
+    "sync_password_from_majority": "Salin Password Standar",
+    "rotate_password": "Ganti Password Wi-Fi",
+    "create_ssid": "Tambah SSID Baru",
+    "rename_ssid": "Ganti Nama SSID",
+    "delete_ssid": "Hapus Virtual SSID",
+    "enable_radio": "Aktifkan Radio Wi-Fi",
+    "disable_radio": "Nonaktifkan Radio Wi-Fi",
+    "set_vlan": "Atur VLAN SSID",
+    "add_bridge_port": "Masukkan ke Bridge",
+    "harden_services": "Hardening Service & DNS",
+}
+
+
+def _prune_old_proposals():
+    now = time.time()
+    expired = [pid for pid, p in _AI_PROPOSALS_STORE.items() if now - p.get("created_at", 0) > _AI_PROPOSAL_TTL_SEC]
+    for pid in expired:
+        _AI_PROPOSALS_STORE.pop(pid, None)
+
+
+def _normalize_proposal_item(raw: dict, audit: dict) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    action = str(raw.get("action") or "").strip().lower()
+    if action not in _ALLOWED_AI_PUSH_ACTIONS:
+        return None
+
+    all_devs = load_devices()
+    by_id = {d["id"]: d for d in all_devs}
+    by_id_low = {d["id"].lower(): d for d in all_devs}
+    by_name_low = {(d.get("name") or "").strip().lower(): d for d in all_devs}
+    by_host = {(d.get("host") or "").strip(): d for d in all_devs}
+    online_ids = {d["device_id"] for d in (audit.get("devices") or []) if d.get("online")}
+
+    raw_ids = raw.get("device_ids") or []
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+
+    resolved_devs: list[dict] = []
+    seen_ids: set[str] = set()
+    for token in raw_ids:
+        tok = str(token or "").strip()
+        if not tok:
+            continue
+        dev = by_id.get(tok) or by_id_low.get(tok.lower()) or by_name_low.get(tok.lower()) or by_host.get(tok)
+        if not dev:
+            # Partial name fallback (hanya jika unik)
+            tl = tok.lower()
+            matches = [d for d in all_devs if tl in (d.get("name") or "").lower()]
+            if len(matches) == 1:
+                dev = matches[0]
+        if dev and dev["id"] not in seen_ids:
+            seen_ids.add(dev["id"])
+            resolved_devs.append({
+                "id": dev["id"],
+                "name": dev.get("name") or dev["id"],
+                "host": dev.get("host") or "",
+                "online": dev["id"] in online_ids if online_ids else True,
+            })
+
+    # Filter default hanya ke AP yang online jika ada yang online
+    online_resolved = [d for d in resolved_devs if d["online"]]
+    if online_resolved:
+        resolved_devs = online_resolved
+    if not resolved_devs:
+        return None
+
+    params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
+    # Sanitasi params: jangan pernah terima password teks dari output LLM!
+    clean_params = {k: v for k, v in params.items() if k != "password"}
+
+    # Validasi minimum per action
+    if action in ("sync_password_from_majority", "rotate_password", "create_ssid", "delete_ssid", "set_vlan"):
+        if not str(clean_params.get("target_ssid") or "").strip():
+            return None
+    if action == "rename_ssid":
+        if not str(clean_params.get("target_ssid") or "").strip() or not str(clean_params.get("new_ssid") or "").strip():
+            return None
+    if action == "disable_radio":
+        if not clean_params.get("interface_names"):
+            return None
+    if action == "harden_services":
+        raw_svcs = clean_params.get("disable_services") or []
+        safe_svcs = [s for s in raw_svcs if str(s).lower() in ("telnet", "ftp", "www")]
+        clean_params["disable_services"] = safe_svcs
+        if not safe_svcs and not clean_params.get("disable_dns_remote"):
+            return None
+
+    requires_pwd = (
+        action == "rotate_password"
+        or (
+            action == "create_ssid"
+            and str(clean_params.get("security_mode") or "password").lower() == "password"
+            and not str(clean_params.get("copy_password_from_ssid") or "").strip()
+        )
+    )
+    optional_pwd = action == "rename_ssid" and not str(clean_params.get("copy_password_from_ssid") or "").strip()
+
+    pid = f"prop_{secrets.token_hex(6)}"
+    title = str(raw.get("title") or "").strip() or f"{_AI_ACTION_LABELS.get(action, action)} ({len(resolved_devs)} AP)"
+    summary = str(raw.get("summary") or "").strip() or f"Terapkan {action} pada {len(resolved_devs)} AP terpilih."
+
+    proposal = {
+        "proposal_id": pid,
+        "action": action,
+        "action_label": _AI_ACTION_LABELS.get(action, action),
+        "title": title,
+        "summary": summary,
+        "risk": _AI_ACTION_RISK.get(action, "medium"),
+        "devices": resolved_devs,
+        "device_ids": [d["id"] for d in resolved_devs],
+        "params": clean_params,
+        "requires_password_input": requires_pwd,
+        "optional_password_input": optional_pwd,
+        "status": "pending",
+        "created_at": time.time(),
+    }
+    return proposal
+
+
+def _extract_and_register_proposals(raw_reply: str, audit: dict, session_id: str | None = None) -> tuple[str, list[dict]]:
+    """Ekstrak blok ```json-actions``` dari balasan AI, validasi, dan daftarkan di store persetujuan."""
+    if not raw_reply:
+        return "", []
+    pattern = re.compile(r"```json-actions\s*([\s\S]*?)```", re.IGNORECASE)
+    matches = list(pattern.finditer(raw_reply))
+    if not matches:
+        return raw_reply.strip(), []
+
+    proposals: list[dict] = []
+    for m in matches:
+        blob = (m.group(1) or "").strip()
+        try:
+            parsed = json.loads(blob)
+            if isinstance(parsed, dict):
+                parsed = [parsed]
+            if isinstance(parsed, list):
+                for item in parsed:
+                    prop = _normalize_proposal_item(item, audit)
+                    if prop:
+                        proposals.append(prop)
+        except Exception as e:
+            print(f"[AI] Failed parsing json-actions block: {e}")
+
+    clean_text = pattern.sub("", raw_reply).strip()
+    if proposals:
+        with _AI_PROPOSALS_LOCK:
+            _prune_old_proposals()
+            for p in proposals:
+                _AI_PROPOSALS_STORE[p["proposal_id"]] = p
+        for p in proposals:
+            db_save_ai_proposal(p, session_id=session_id)
+    return clean_text, proposals
+
+
+def _build_local_proposals(audit: dict, user_msg: str, session_id: str | None = None) -> list[dict]:
+    """Bangun usulan aksi siap-setujui secara deterministik jika user meminta perbaikan & LLM fallback."""
+    msg = (user_msg or "").lower()
+    wants_fix = any(
+        k in msg
+        for k in ("perbaiki", "fix", "push", "samakan", "pasang", "set ", "aktifkan", "matikan", "hapus", "rapikan", "rencana", "solusi", "hardening")
+    )
+    if not wants_fix:
+        return []
+
+    raw_items: list[dict] = []
+    devices = audit.get("devices") or []
+    baselines = audit.get("ssid_baselines") or []
+
+    # 1. AP dengan SSID ber-password standar yang masih Open atau beda hash
+    for b in baselines:
+        if not b["is_standard"] or not b["expected_password_set"] or not b["majority_password_hash"]:
+            continue
+        ssid = b["ssid"]
+        need_pwd_ids = []
+        for d in devices:
+            if not d["online"]:
+                continue
+            for w in d["wireless"]:
+                if w["ssid"] == ssid and not w["disabled"]:
+                    if (not w["password_set"]) or (w["password_hash"] != b["majority_password_hash"]):
+                        need_pwd_ids.append(d["device_id"])
+                        break
+        if need_pwd_ids and any(k in msg for k in ("pass", "sandi", "open", "perbaiki", "fix", "push", "samakan", "semua", "rencana")):
+            raw_items.append({
+                "action": "sync_password_from_majority",
+                "title": f"Pasang Password Standar '{ssid}' ({len(need_pwd_ids)} AP)",
+                "summary": f"Menyalin password standar (hash #{b['majority_password_hash']}) dari AP mayoritas ke {len(need_pwd_ids)} AP agar tidak lagi Open/berbeda.",
+                "device_ids": need_pwd_ids,
+                "params": {"target_ssid": ssid},
+            })
+
+    # 2. AP dengan radio master nonaktif
+    if any(k in msg for k in ("radio", "mati", "disabled", "aktifkan", "perbaiki", "fix", "semua", "rencana")):
+        disabled_ids = [
+            d["device_id"] for d in devices
+            if d["online"] and any(w["is_master"] and w["disabled"] for w in d["wireless"])
+        ]
+        if disabled_ids:
+            raw_items.append({
+                "action": "enable_radio",
+                "title": f"Aktifkan Radio Master yang Mati ({len(disabled_ids)} AP)",
+                "summary": f"Mengaktifkan kembali interface radio master yang sedang disabled pada {len(disabled_ids)} AP.",
+                "device_ids": disabled_ids,
+                "params": {},
+            })
+
+    # 3. Hardening telnet/ftp/www jika diminta khusus
+    if any(k in msg for k in ("hardening", "telnet", "ftp", "www", "service", "keamanan")):
+        svc_ids = [d["device_id"] for d in devices if d["online"] and d.get("insecure_services")]
+        if svc_ids:
+            raw_items.append({
+                "action": "harden_services",
+                "title": f"Nonaktifkan Telnet/FTP/WWW ({len(svc_ids)} AP)",
+                "summary": f"Menonaktifkan layanan plaintext (telnet, ftp, www) pada {len(svc_ids)} AP tanpa memutus API 8728/Winbox.",
+                "device_ids": svc_ids,
+                "params": {"disable_services": ["telnet", "ftp", "www"], "disable_dns_remote": False},
+            })
+
+    proposals = []
+    for item in raw_items:
+        p = _normalize_proposal_item(item, audit)
+        if p:
+            proposals.append(p)
+    if proposals:
+        with _AI_PROPOSALS_LOCK:
+            _prune_old_proposals()
+            for p in proposals:
+                _AI_PROPOSALS_STORE[p["proposal_id"]] = p
+        for p in proposals:
+            db_save_ai_proposal(p, session_id=session_id)
+    return proposals
+
+
+def _fetch_majority_password_for_ssid(target_ssid: str, audit: dict | None) -> tuple[str | None, str]:
+    """Ambil WPA2-PSK langsung dari AP referensi mayoritas secara server-side (TIDAK PERNAH dikirim ke browser/LLM)."""
+    all_devs = {d["id"]: d for d in load_devices()}
+    candidate_ids: list[tuple[str, str]] = []  # (device_id, profile_name)
+
+    if audit and audit.get("devices"):
+        maj_hash = ""
+        for b in audit.get("ssid_baselines") or []:
+            if b.get("ssid") == target_ssid and b.get("majority_password_hash"):
+                maj_hash = b["majority_password_hash"]
+                break
+        # Prioritaskan AP dengan hash mayoritas
+        for ap in audit["devices"]:
+            if not ap.get("online"):
+                continue
+            for w in ap.get("wireless") or []:
+                if w.get("ssid") == target_ssid and w.get("password_set"):
+                    if not maj_hash or w.get("password_hash") == maj_hash:
+                        candidate_ids.append((ap["device_id"], w.get("security_profile") or ""))
+                        break
+        # Fallback: AP online mana saja yang punya password untuk SSID ini
+        if not candidate_ids:
+            for ap in audit["devices"]:
+                if not ap.get("online"):
+                    continue
+                for w in ap.get("wireless") or []:
+                    if w.get("ssid") == target_ssid and w.get("password_set"):
+                        candidate_ids.append((ap["device_id"], w.get("security_profile") or ""))
+                        break
+
+    for did, prof_name in candidate_ids[:6]:
+        dev = all_devs.get(did)
+        if not dev:
+            continue
+        try:
+            with get_device_lock(dev["host"]), MT(dev, timeout=4.0) as mt:
+                secs = mt.resource("/interface/wireless/security-profiles").get()
+                for s in secs:
+                    if (s.get("name") or "").strip() == prof_name:
+                        key = str(s.get("wpa2-pre-shared-key") or s.get("wpa-pre-shared-key") or "")
+                        if len(key) >= 8:
+                            return key, dev.get("name") or did
+        except Exception:
+            continue
+    return None, ""
+
+
+def _run_ai_custom_action_on_device(dev: dict, action: str, params: dict, dry: bool) -> dict:
+    """Eksekusi aksi non-WiFi-Sync (enable/disable radio, set_vlan, add_bridge_port, harden_services)."""
+    did = dev["id"]
+    dname = dev.get("name") or did
+    host = dev.get("host") or ""
+    actions: list[str] = []
+    prefix = "[Simulasi] " if dry else ""
+
+    try:
+        with get_device_lock(host), MT(dev, timeout=6.0) as mt:
+            if action in ("enable_radio", "disable_radio"):
+                wl_res = mt.resource("/interface/wireless")
+                all_wl = wl_res.get()
+                want_names = {str(n).strip() for n in (params.get("interface_names") or []) if str(n).strip()}
+                target_disabled = "false" if action == "enable_radio" else "true"
+                matched = []
+                for w in all_wl:
+                    wname = (w.get("name") or "").strip()
+                    is_disabled = str(w.get("disabled") or "").lower() == "true"
+                    if want_names:
+                        if wname in want_names:
+                            matched.append(w)
+                    elif action == "enable_radio" and is_disabled:
+                        matched.append(w)
+
+                if not matched:
+                    return {
+                        "device_id": did, "device_name": dname, "host": host,
+                        "status": "skipped", "actions": [],
+                        "message": "Tidak ada interface radio yang perlu diubah",
+                    }
+                changed = 0
+                for w in matched:
+                    is_disabled = str(w.get("disabled") or "").lower() == "true"
+                    if (action == "enable_radio" and not is_disabled) or (action == "disable_radio" and is_disabled):
+                        continue
+                    if not dry:
+                        wl_res.set(id=w["id"], disabled=target_disabled)
+                    changed += 1
+                    verb = "aktifkan" if action == "enable_radio" else "nonaktifkan"
+                    actions.append(f"{verb} radio {w.get('name')} (SSID '{w.get('ssid') or '-'}')")
+                if changed == 0:
+                    return {
+                        "device_id": did, "device_name": dname, "host": host,
+                        "status": "skipped", "actions": [],
+                        "message": "Status radio sudah sesuai target",
+                    }
+                if not dry:
+                    invalidate_wireless_meta_cache(did)
+                return {
+                    "device_id": did, "device_name": dname, "host": host,
+                    "status": "ok", "actions": actions,
+                    "message": f"{prefix}{changed} radio berhasil di{'aktifkan' if action == 'enable_radio' else 'nonaktifkan'}",
+                }
+
+            if action == "set_vlan":
+                wl_res = mt.resource("/interface/wireless")
+                all_wl = wl_res.get()
+                target_ssid = str(params.get("target_ssid") or "").strip()
+                vlan_mode = str(params.get("vlan_mode") or "use-tag").strip()
+                vlan_id = params.get("vlan_id")
+                matched = [w for w in all_wl if (w.get("ssid") or "").strip() == target_ssid]
+                if not matched:
+                    return {
+                        "device_id": did, "device_name": dname, "host": host,
+                        "status": "skipped", "actions": [],
+                        "message": f"SSID '{target_ssid}' tidak ditemukan di AP ini",
+                    }
+                for w in matched:
+                    attrs = {"vlan-mode": "use-tag", "vlan-id": str(vlan_id)} if (vlan_mode == "use-tag" and vlan_id) else {"vlan-mode": "no-tag", "vlan-id": "1"}
+                    if not dry:
+                        wl_res.set(id=w["id"], **attrs)
+                    lbl = f"VLAN {vlan_id}" if (vlan_mode == "use-tag" and vlan_id) else "Untagged"
+                    actions.append(f"{w.get('name')} ('{target_ssid}') -> {lbl}")
+                if not dry:
+                    invalidate_wireless_meta_cache(did)
+                return {
+                    "device_id": did, "device_name": dname, "host": host,
+                    "status": "ok", "actions": actions,
+                    "message": f"{prefix}VLAN diperbarui pada {len(matched)} radio",
+                }
+
+            if action == "add_bridge_port":
+                wl_res = mt.resource("/interface/wireless")
+                bp_res = mt.resource("/interface/bridge/port")
+                all_wl = wl_res.get()
+                all_bp = bp_res.get()
+                existing_ifaces = {(b.get("interface") or "").strip() for b in all_bp}
+                # Deteksi nama bridge yang ada di AP ini
+                bridge_name = str(params.get("bridge_name") or "").strip()
+                if not bridge_name:
+                    for b in all_bp:
+                        if b.get("bridge"):
+                            bridge_name = str(b["bridge"]).strip()
+                            break
+                bridge_name = bridge_name or "bridge1"
+                want_names = {str(n).strip() for n in (params.get("interface_names") or []) if str(n).strip()}
+                targets_w = [
+                    w for w in all_wl
+                    if (w.get("name") or "").strip() not in existing_ifaces
+                    and str(w.get("disabled") or "").lower() != "true"
+                    and (not want_names or (w.get("name") or "").strip() in want_names)
+                ]
+                if not targets_w:
+                    return {
+                        "device_id": did, "device_name": dname, "host": host,
+                        "status": "skipped", "actions": [],
+                        "message": "Semua interface wireless target sudah masuk bridge",
+                    }
+                for w in targets_w:
+                    wname = (w.get("name") or "").strip()
+                    if not dry:
+                        bp_res.call("add", {"bridge": bridge_name, "interface": wname})
+                    actions.append(f"tambah {wname} ke bridge '{bridge_name}'")
+                return {
+                    "device_id": did, "device_name": dname, "host": host,
+                    "status": "ok", "actions": actions,
+                    "message": f"{prefix}{len(targets_w)} interface ditambahkan ke bridge '{bridge_name}'",
+                }
+
+            if action == "harden_services":
+                svc_res = mt.resource("/ip/service")
+                all_svc = svc_res.get()
+                want_dis = {str(s).lower() for s in (params.get("disable_services") or []) if str(s).lower() in ("telnet", "ftp", "www")}
+                for s in all_svc:
+                    sname = (s.get("name") or "").strip().lower()
+                    if sname in want_dis and str(s.get("disabled") or "").lower() != "true":
+                        if not dry:
+                            svc_res.set(id=s["id"], disabled="true")
+                        actions.append(f"nonaktifkan service '{sname}'")
+                if params.get("disable_dns_remote"):
+                    dns_res = mt.resource("/ip/dns")
+                    dns_rows = dns_res.get()
+                    if dns_rows and str(dns_rows[0].get("allow-remote-requests") or "").lower() == "true":
+                        if not dry:
+                            dns_res.call("set", {"allow-remote-requests": "no"})
+                        actions.append("nonaktifkan DNS allow-remote-requests")
+                if not actions:
+                    return {
+                        "device_id": did, "device_name": dname, "host": host,
+                        "status": "skipped", "actions": [],
+                        "message": "Semua service target sudah aman (nonaktif)",
+                    }
+                return {
+                    "device_id": did, "device_name": dname, "host": host,
+                    "status": "ok", "actions": actions,
+                    "message": f"{prefix}{len(actions)} pengaturan hardening diterapkan",
+                }
+
+            return {
+                "device_id": did, "device_name": dname, "host": host,
+                "status": "error", "actions": [],
+                "message": f"Aksi tidak dikenali: {action}",
+            }
+    except Exception as e:
+        return {
+            "device_id": did, "device_name": dname, "host": host,
+            "status": "error", "actions": actions,
+            "message": f"{type(e).__name__}: {e}",
+        }
+
+
+class FleetAiActionExecuteReq(BaseModel):
+    proposal_id: str
+    approved: bool = False
+    dry_run: bool = False
+    device_ids: list[str] | None = None
+    password: str | None = None
+
+
+class FleetAiActionRejectReq(BaseModel):
+    proposal_id: str
+
+
+@app.get("/api/ai/fleet-sessions")
+def api_ai_fleet_sessions_list():
+    sessions = db_list_ai_sessions()
+    return {"ok": True, "sessions": sessions}
+
+
+@app.post("/api/ai/fleet-sessions")
+def api_ai_fleet_sessions_create(req: AiSessionCreateReq | None = None):
+    sess = db_create_ai_session(title=req.title if req else None)
+    return {"ok": True, "session": sess}
+
+
+@app.delete("/api/ai/fleet-sessions/{session_id}")
+def api_ai_fleet_sessions_delete(session_id: str):
+    db_delete_ai_session(session_id)
+    return {"ok": True, "session_id": session_id}
+
+
+@app.get("/api/ai/fleet-sessions/{session_id}/messages")
+def api_ai_fleet_session_messages(session_id: str):
+    msgs = db_get_ai_session_messages(session_id)
+    return {"ok": True, "session_id": session_id, "messages": msgs}
+
+
+@app.get("/api/ai/memories")
+def api_ai_memories_list():
+    return {"ok": True, "memories": db_list_ai_memories()}
+
+
+@app.post("/api/ai/memories")
+def api_ai_memories_add(req: AiMemoryCreateReq):
+    rec = db_add_ai_memory(req.content, category=req.category, source="manual")
+    if not rec:
+        raise HTTPException(400, "Isi catatan memori minimal 4 karakter")
+    return {"ok": True, "memory": rec, "memories": db_list_ai_memories()}
+
+
+@app.delete("/api/ai/memories/{memory_id}")
+def api_ai_memories_delete(memory_id: int):
+    if not db_delete_ai_memory(memory_id):
+        raise HTTPException(404, "Catatan memori tidak ditemukan")
+    return {"ok": True, "id": memory_id, "memories": db_list_ai_memories()}
+
+
 @app.post("/api/ai/fleet-chat")
 def api_ai_fleet_chat(req: FleetAiChatReq):
     user_msg = (req.message or "").strip()
     if not user_msg:
         raise HTTPException(400, "Pesan chat tidak boleh kosong")
     target_model = req.model.strip() if req.model else None
+
+    session_id = db_ensure_ai_session(req.session_id, first_msg=user_msg)
+    user_time = time.strftime("%H:%M")
+
+    # Bangun riwayat percakapan langsung dari SQLite sesi ini agar AI tidak pernah lupa konteks
+    stored_msgs = db_get_ai_session_messages(session_id, limit=30)
+    db_history = [
+        {"role": "user" if m["sender"] == "user" else "assistant", "content": m["text"]}
+        for m in stored_msgs[-12:]
+        if m.get("text")
+    ]
+    effective_history = db_history if db_history else req.history
+
+    # Simpan pesan user ke SQLite sebelum memanggil model
+    db_save_ai_message(session_id, "user", user_msg, time_str=user_time)
 
     with _FLEET_AUDIT_LOCK:
         audit = _FLEET_AUDIT_CACHE
@@ -5752,27 +6849,205 @@ def api_ai_fleet_chat(req: FleetAiChatReq):
         raise HTTPException(400, "Belum ada data scan AP. Jalankan Scan Semua AP terlebih dahulu.")
 
     system_prompt = _build_fleet_audit_prompt(audit)
-    reply, engine, used_model = call_omniroute_chat(
+    raw_reply, engine, used_model = call_omniroute_chat(
         system_prompt,
         user_msg,
         model=target_model,
-        history=req.history,
+        history=effective_history,
         max_tokens=2048,
     )
-    if not reply:
-        reply = _local_fleet_audit_reply(audit, user_msg)
+    proposals: list[dict] = []
+    saved_memories: list[dict] = []
+    if raw_reply:
+        reply_no_act, proposals = _extract_and_register_proposals(raw_reply, audit, session_id=session_id)
+        reply, saved_memories = _extract_and_save_memories(reply_no_act, user_msg)
+    else:
+        reply_raw = _local_fleet_audit_reply(audit, user_msg)
+        reply, saved_memories = _extract_and_save_memories(reply_raw, user_msg)
+        proposals = _build_local_proposals(audit, user_msg, session_id=session_id)
         engine = "Audit Lokal (Data Scan Langsung)"
+
+    ai_time = time.strftime("%H:%M")
+    db_save_ai_message(
+        session_id,
+        "ai",
+        reply,
+        time_str=ai_time,
+        engine=engine,
+        did_scan=did_scan,
+        proposals=proposals,
+        memories_saved=saved_memories,
+    )
 
     return {
         "ok": True,
+        "session_id": session_id,
         "reply": reply,
-        "timestamp": time.strftime("%H:%M:%S"),
+        "timestamp": ai_time,
         "engine": engine,
         "model": used_model,
         "did_scan": did_scan,
         "scanned_at": audit.get("scanned_at"),
         "scanned_at_str": audit.get("scanned_at_str"),
         "audit": audit if did_scan else None,
+        "proposed_actions": proposals,
+        "saved_memories": saved_memories,
+        "memories": db_list_ai_memories() if saved_memories else None,
+    }
+
+
+@app.post("/api/ai/fleet-actions/reject")
+def api_ai_fleet_action_reject(req: FleetAiActionRejectReq):
+    with _AI_PROPOSALS_LOCK:
+        prop = _AI_PROPOSALS_STORE.get(req.proposal_id)
+        if not prop:
+            prop = db_load_ai_proposal(req.proposal_id)
+        if not prop:
+            raise HTTPException(404, "Usulan aksi tidak ditemukan atau sudah kedaluwarsa")
+        prop["status"] = "rejected"
+        _AI_PROPOSALS_STORE[req.proposal_id] = prop
+    db_update_ai_proposal(req.proposal_id, "rejected")
+    return {"ok": True, "proposal_id": req.proposal_id, "status": "rejected"}
+
+
+@app.post("/api/ai/fleet-actions/execute")
+def api_ai_fleet_action_execute(req: FleetAiActionExecuteReq):
+    """Jalankan simulasi (dry_run=True) atau push nyata (WAJIB approved=True) atas usulan aksi AI."""
+    if not req.dry_run and not req.approved:
+        raise HTTPException(400, "Persetujuan eksplisit user (approved=true) wajib diberikan sebelum push ke router.")
+
+    with _AI_PROPOSALS_LOCK:
+        _prune_old_proposals()
+        prop = _AI_PROPOSALS_STORE.get(req.proposal_id)
+        if not prop:
+            prop = db_load_ai_proposal(req.proposal_id)
+            if prop:
+                _AI_PROPOSALS_STORE[req.proposal_id] = prop
+        if not prop:
+            raise HTTPException(404, "Usulan aksi tidak ditemukan atau sudah kedaluwarsa. Minta AI mengusulkan ulang.")
+        if prop.get("status") == "rejected":
+            raise HTTPException(400, "Usulan aksi ini sudah ditolak.")
+        prop_copy = dict(prop)
+
+    action = prop_copy["action"]
+    params = dict(prop_copy.get("params") or {})
+    allowed_ids = set(prop_copy.get("device_ids") or [])
+    if req.device_ids:
+        chosen_ids = [did for did in req.device_ids if did in allowed_ids]
+    else:
+        chosen_ids = list(prop_copy.get("device_ids") or [])
+
+    all_devs = {d["id"]: d for d in load_devices()}
+    targets = [all_devs[did] for did in chosen_ids if did in all_devs]
+    if not targets:
+        raise HTTPException(400, "Pilih minimal 1 AP target yang valid.")
+
+    with _FLEET_AUDIT_LOCK:
+        audit = _FLEET_AUDIT_CACHE
+
+    # Siapkan password jika dibutuhkan (server-side copy atau input user)
+    resolved_pwd = (req.password or "").strip()
+    ref_ap_note = ""
+
+    if action == "sync_password_from_majority":
+        target_ssid = str(params.get("target_ssid") or "").strip()
+        if not resolved_pwd:
+            copied_pwd, ref_name = _fetch_majority_password_for_ssid(target_ssid, audit)
+            if not copied_pwd:
+                raise HTTPException(
+                    400,
+                    f"Tidak dapat menyalin password mayoritas untuk '{target_ssid}' dari AP referensi. Silakan isi password secara manual.",
+                )
+            resolved_pwd = copied_pwd
+            ref_ap_note = f" (sandi disalin aman dari {ref_name})"
+    elif action in ("create_ssid", "rename_ssid") and not resolved_pwd:
+        copy_src = str(params.get("copy_password_from_ssid") or "").strip()
+        if copy_src:
+            copied_pwd, ref_name = _fetch_majority_password_for_ssid(copy_src, audit)
+            if copied_pwd:
+                resolved_pwd = copied_pwd
+                ref_ap_note = f" (sandi disalin aman dari {ref_name})"
+
+    if action == "rotate_password" and len(resolved_pwd) < 8:
+        raise HTTPException(400, "Password WPA2-PSK minimal 8 karakter.")
+    if action == "create_ssid" and str(params.get("security_mode") or "password").lower() == "password" and len(resolved_pwd) < 8:
+        raise HTTPException(400, "Password WPA2-PSK minimal 8 karakter untuk SSID ber-password.")
+    if action == "rename_ssid" and resolved_pwd and len(resolved_pwd) < 8:
+        raise HTTPException(400, "Jika mengganti password, minimal 8 karakter.")
+
+    # Eksekusi paralel
+    results: list[dict] = []
+    if action in ("sync_password_from_majority", "rotate_password", "create_ssid", "rename_ssid", "delete_ssid"):
+        sync_action = "rotate_password" if action == "sync_password_from_majority" else action
+        sync_req = FleetWifiSyncReq(
+            action=sync_action,
+            device_ids=[d["id"] for d in targets],
+            target_ssid=str(params.get("target_ssid") or "").strip(),
+            master_ssid=str(params.get("master_ssid") or "").strip() or None,
+            new_ssid=str(params.get("new_ssid") or "").strip() or None,
+            password=resolved_pwd or None,
+            security_mode=str(params.get("security_mode") or "password").strip().lower(),
+            bands=list(params.get("bands") or ["2g", "5g"]),
+            vlan_mode=str(params.get("vlan_mode") or "no-tag").strip(),
+            vlan_id=int(params["vlan_id"]) if params.get("vlan_id") else None,
+            hide_ssid=bool(params.get("hide_ssid", False)),
+            add_bridge=bool(params.get("add_bridge", True)),
+            bridge_name=str(params.get("bridge_name") or "bridge1").strip(),
+            remove_unused_profile=bool(params.get("remove_unused_profile", True)),
+            dry_run=bool(req.dry_run),
+        )
+        with ThreadPoolExecutor(max_workers=min(10, len(targets))) as ex:
+            results = list(ex.map(lambda d: _sync_wifi_on_device(d, sync_req), targets))
+    else:
+        with ThreadPoolExecutor(max_workers=min(10, len(targets))) as ex:
+            results = list(ex.map(lambda d: _run_ai_custom_action_on_device(d, action, params, bool(req.dry_run)), targets))
+
+    ok_cnt = sum(1 for r in results if r["status"] == "ok")
+    skip_cnt = sum(1 for r in results if r["status"] == "skipped")
+    err_cnt = sum(1 for r in results if r["status"] == "error")
+
+    updated_audit = None
+    new_status = prop_copy["status"]
+    resp_note = f"Simulasi selesai{ref_ap_note}" if req.dry_run else f"Push selesai{ref_ap_note}"
+    resp_summary = {
+        "total": len(results),
+        "success": ok_cnt,
+        "skipped": skip_cnt,
+        "failed": err_cnt,
+    }
+    if not req.dry_run:
+        new_status = "executed" if err_cnt == 0 else ("partial" if ok_cnt > 0 else "failed")
+        with _AI_PROPOSALS_LOCK:
+            if req.proposal_id in _AI_PROPOSALS_STORE:
+                _AI_PROPOSALS_STORE[req.proposal_id]["status"] = new_status
+        db_update_ai_proposal(
+            req.proposal_id,
+            new_status,
+            {
+                "ok": True,
+                "proposal_id": req.proposal_id,
+                "action": action,
+                "dry_run": False,
+                "status": new_status,
+                "note": resp_note,
+                "summary": resp_summary,
+                "results": results,
+            },
+        )
+        if ok_cnt > 0:
+            ok_ids = [r["device_id"] for r in results if r["status"] == "ok"]
+            updated_audit = _refresh_fleet_audit_subset(ok_ids)
+
+    return {
+        "ok": True,
+        "proposal_id": req.proposal_id,
+        "action": action,
+        "dry_run": bool(req.dry_run),
+        "status": new_status,
+        "note": resp_note,
+        "summary": resp_summary,
+        "results": results,
+        "audit": updated_audit,
     }
 
 

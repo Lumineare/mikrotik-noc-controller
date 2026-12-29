@@ -18,13 +18,20 @@ import {
   Radio,
   Wrench,
   MessageSquare,
+  Brain,
+  Plus,
+  BookmarkCheck,
 } from 'lucide-react';
 import {
+  AiChatSession,
+  AiMemoryItem,
   AiModelPreset,
+  FleetAiProposal,
   FleetAuditDevice,
   FleetAuditResponse,
 } from '../../types';
 import { api } from '../../api/client';
+import { AiProposalCard } from './AiProposalCard';
 
 interface FleetAiAuditViewProps {
   onSelectDevice: (deviceId: string) => void;
@@ -32,15 +39,18 @@ interface FleetAiAuditViewProps {
 }
 
 interface ChatMessage {
+  id?: number;
   sender: 'user' | 'ai';
   text: string;
   time: string;
   engine?: string;
   didScan?: boolean;
+  proposals?: FleetAiProposal[];
+  savedMemories?: AiMemoryItem[];
 }
 
 type ApListFilter = 'issues' | 'ssid_pwd' | 'radio_vlan' | 'offline' | 'clean' | 'all';
-type RightPanelTab = 'ssids' | 'aps';
+type RightPanelTab = 'ssids' | 'aps' | 'memory';
 
 function renderInlineMarkdown(line: string): React.ReactNode {
   const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -132,21 +142,19 @@ function FormattedMessage({ text }: { text: string }) {
 const INITIAL_AI_GREETING: ChatMessage = {
   sender: 'ai',
   text:
-    'Halo! Saya **Asisten AI Audit Semua AP**. Klik **Scan Semua AP** di atas (atau langsung kirim pertanyaan di bawah — saya akan otomatis memindai seluruh AP bila belum ada data).\n\n' +
-    'Saya bisa memeriksa:\n' +
-    '- AP mana saja yang **SSID standarnya kurang/hilang** atau hanya aktif di 1 band\n' +
-    '- Apakah **password Wi-Fi sudah terset** atau masih **Open**\n' +
-    '- Apakah ada AP yang **passwordnya berbeda** dari mayoritas AP lain (lewat perbandingan hash aman)\n' +
-    '- Kekurangan lain seperti **VLAN, radio mati, bridge port, dan keamanan**',
+    'Halo! Saya **Asisten AI Audit & Push Semua AP**. Klik **Scan Semua AP** di atas (atau langsung kirim pertanyaan di bawah — saya akan otomatis memindai seluruh AP bila belum ada data).\n\n' +
+    'Yang bisa saya lakukan:\n' +
+    '- Memeriksa **SSID yang kurang/hilang**, status **password (terset / Open / beda hash)**, **VLAN, radio mati, dan bridge**\n' +
+    '- Menyiapkan **Kartu Persetujuan Push** saat Anda meminta perbaikan — Anda bisa **Simulasi (Dry-Run)** dulu lalu klik **Setujui & Push** (tidak ada perubahan yang dikirim tanpa persetujuan Anda).',
   time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   engine: 'Siap Memindai',
 };
 
 const QUICK_PROMPTS = [
   'AP mana saja yang SSID atau passwordnya belum terset?',
+  'Buatkan rencana push untuk memasang password standar pada AP yang masih Open',
   'Cek apakah ada AP yang passwordnya berbeda dari AP lain',
-  'Rangkum semua kekurangan settingan di seluruh AP beserta prioritas perbaikannya',
-  'AP mana yang radionya mati, VLAN tidak sesuai, atau belum masuk bridge?',
+  'Buatkan rencana perbaikan untuk radio mati, SSID typo, atau layanan tidak aman',
 ];
 
 export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
@@ -156,6 +164,20 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
   const [audit, setAudit] = useState<FleetAuditResponse | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
+
+  // Persistent chat sessions & long-term memory
+  const [sessions, setSessions] = useState<AiChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('rsam_ai_session_id') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [memories, setMemories] = useState<AiMemoryItem[]>([]);
+  const [newMemoryCat, setNewMemoryCat] = useState<AiMemoryItem['category']>('exception');
+  const [newMemoryText, setNewMemoryText] = useState('');
+  const [savingMemory, setSavingMemory] = useState(false);
 
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_AI_GREETING]);
@@ -176,14 +198,43 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
   const [apSearch, setApSearch] = useState('');
   const [expandedApId, setExpandedApId] = useState<string | null>(null);
 
-  // Initial load: cached audit + AI models
+  const loadSessionMessages = useCallback(async (sid: string) => {
+    try {
+      const res = await api.getAiSessionMessages(sid);
+      const stored = res.messages || [];
+      if (stored.length > 0) {
+        setMessages(stored);
+      } else {
+        setMessages([INITIAL_AI_GREETING]);
+      }
+    } catch {
+      setMessages([INITIAL_AI_GREETING]);
+    }
+  }, []);
+
+  const selectSession = useCallback(
+    async (sid: string) => {
+      setActiveSessionId(sid);
+      try {
+        localStorage.setItem('rsam_ai_session_id', sid);
+      } catch {
+        /* ignore */
+      }
+      await loadSessionMessages(sid);
+    },
+    [loadSessionMessages]
+  );
+
+  // Initial load: cached audit + AI models + saved sessions + permanent AI memories
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const [auditRes, modelsRes] = await Promise.all([
+        const [auditRes, modelsRes, sessRes, memRes] = await Promise.all([
           api.getFleetAudit().catch(() => null),
           api.getAiModels().catch(() => null),
+          api.getAiSessions().catch(() => null),
+          api.getAiMemories().catch(() => null),
         ]);
         if (!alive) return;
         if (auditRes && auditRes.scanned) {
@@ -194,6 +245,33 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
           setAvailableModels(modelsRes.available_models || []);
           if (modelsRes.current_model) setSelectedModel(modelsRes.current_model);
         }
+        if (memRes?.memories) {
+          setMemories(memRes.memories);
+        }
+        if (sessRes?.sessions) {
+          setSessions(sessRes.sessions);
+          const storedId = (() => {
+            try {
+              return localStorage.getItem('rsam_ai_session_id') || '';
+            } catch {
+              return '';
+            }
+          })();
+          const picked =
+            sessRes.sessions.find((s) => s.session_id === storedId) || sessRes.sessions[0];
+          if (picked) {
+            setActiveSessionId(picked.session_id);
+            try {
+              localStorage.setItem('rsam_ai_session_id', picked.session_id);
+            } catch {
+              /* ignore */
+            }
+            const msgRes = await api.getAiSessionMessages(picked.session_id).catch(() => null);
+            if (alive && msgRes?.messages && msgRes.messages.length > 0) {
+              setMessages(msgRes.messages);
+            }
+          }
+        }
       } catch {
         /* ignore */
       }
@@ -202,6 +280,70 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
       alive = false;
     };
   }, []);
+
+  const handleNewSession = async () => {
+    if (sending) return;
+    try {
+      const res = await api.createAiSession('Sesi Audit Baru');
+      const created = res.session;
+      setSessions((prev) => [created, ...prev]);
+      setActiveSessionId(created.session_id);
+      try {
+        localStorage.setItem('rsam_ai_session_id', created.session_id);
+      } catch {
+        /* ignore */
+      }
+      setMessages([INITIAL_AI_GREETING]);
+    } catch (e: any) {
+      setScanError(e?.message || 'Gagal membuat sesi baru');
+    }
+  };
+
+  const handleDeleteCurrentSession = async () => {
+    if (!activeSessionId || sending) return;
+    try {
+      await api.deleteAiSession(activeSessionId);
+      const remaining = sessions.filter((s) => s.session_id !== activeSessionId);
+      setSessions(remaining);
+      if (remaining.length > 0) {
+        await selectSession(remaining[0].session_id);
+      } else {
+        setActiveSessionId('');
+        try {
+          localStorage.removeItem('rsam_ai_session_id');
+        } catch {
+          /* ignore */
+        }
+        setMessages([INITIAL_AI_GREETING]);
+      }
+    } catch (e: any) {
+      setScanError(e?.message || 'Gagal menghapus sesi');
+    }
+  };
+
+  const handleAddMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMemoryText.trim() || savingMemory) return;
+    setSavingMemory(true);
+    try {
+      const res = await api.addAiMemory(newMemoryCat, newMemoryText.trim());
+      setMemories(res.memories || []);
+      setNewMemoryText('');
+    } catch (err: any) {
+      setScanError(err?.message || 'Gagal menyimpan memori AI');
+    } finally {
+      setSavingMemory(false);
+    }
+  };
+
+  const handleDeleteMemory = async (id: number) => {
+    try {
+      const res = await api.deleteAiMemory(id);
+      setMemories(res.memories || []);
+    } catch (err: any) {
+      setScanError(err?.message || 'Gagal menghapus memori AI');
+    }
+  };
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -282,14 +424,31 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
     try {
       const res = await api.sendFleetAiChat({
         message: text,
+        session_id: activeSessionId || undefined,
         model: selectedModel,
         history: historyForApi,
         auto_scan: true,
         force_scan: forceScan,
       });
+      if (res.session_id && res.session_id !== activeSessionId) {
+        setActiveSessionId(res.session_id);
+        try {
+          localStorage.setItem('rsam_ai_session_id', res.session_id);
+        } catch {
+          /* ignore */
+        }
+      }
       if (res.audit && res.audit.scanned) {
         setAudit(res.audit);
       }
+      if (res.memories) {
+        setMemories(res.memories);
+      }
+      // Segarkan daftar sesi agar judul otomatis & jumlah pesan terbarui
+      api.getAiSessions().then((sr) => {
+        if (sr?.sessions) setSessions(sr.sessions);
+      }).catch(() => {});
+
       setMessages((prev) => [
         ...prev,
         {
@@ -298,6 +457,8 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
           time: res.timestamp || nowTime,
           engine: res.engine,
           didScan: res.did_scan,
+          proposals: res.proposed_actions || [],
+          savedMemories: res.saved_memories || [],
         },
       ]);
     } catch (err: any) {
@@ -636,34 +797,76 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
           className="xl:col-span-7 my-card flex flex-col overflow-hidden"
           style={{ minHeight: '600px', maxHeight: 'calc(100vh - 210px)' }}
         >
-          {/* Chat Header */}
-          <div className="px-5 py-3.5 border-b border-[#ebeff5] flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-xl bg-[#efebfd] text-[#6b5ce7] flex items-center justify-center shrink-0">
-                <MessageSquare className="w-4 h-4" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <h2 className="text-sm font-extrabold text-[#11141c] truncate">
-                  Chat Audit Semua AP
-                </h2>
-                <p className="text-[11px] text-[#646d7e] truncate">
-                  {audit?.scanned
-                    ? `Menggunakan hasil scan ${audit.summary?.online_aps}/${audit.summary?.total_aps} AP (${audit.scanned_at_str})`
-                    : 'Akan memindai seluruh AP secara otomatis saat Anda mengirim pertanyaan'}
-                </p>
+          {/* Chat Header + Persistent Session Switcher */}
+          <div className="px-4 sm:px-5 py-3 border-b border-[#ebeff5] space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-[#efebfd] text-[#6b5ce7] flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="text-sm font-extrabold text-[#11141c] truncate">
+                      Chat Audit Semua AP
+                    </h2>
+                    <span
+                      className="px-2 py-0.5 rounded-full bg-[#e6f7f1] text-[#0b805f] text-[9.5px] font-bold shrink-0"
+                      title="Riwayat chat dan memori tersimpan otomatis di database"
+                    >
+                      Tersimpan
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#646d7e] truncate">
+                    {audit?.scanned
+                      ? `Scan ${audit.summary?.online_aps}/${audit.summary?.total_aps} AP (${audit.scanned_at_str}) · ${memories.length} memori aktif`
+                      : `Akan memindai otomatis saat Anda bertanya · ${memories.length} memori aktif`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleNewSession}
+                  disabled={sending}
+                  title="Buat sesi chat baru (sesi lama & memori AI tetap tersimpan)"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#edf2fa] hover:bg-[#dfe7f6] text-[#11141c] text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-3 h-3" aria-hidden="true" />
+                  <span>Sesi Baru</span>
+                </button>
+                {activeSessionId && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteCurrentSession}
+                    disabled={sending}
+                    title="Hapus sesi chat ini"
+                    className="w-7 h-7 rounded-full bg-[#f2f4f8] hover:bg-[#fdecef] text-[#646d7e] hover:text-[#c22548] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMessages([INITIAL_AI_GREETING])}
-              disabled={sending}
-              title="Mulai percakapan baru"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#475166] text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-            >
-              <Trash2 className="w-3 h-3" aria-hidden="true" />
-              <span>Reset</span>
-            </button>
+            {sessions.length > 0 && (
+              <div className="flex items-center gap-2">
+                <span className="text-[10.5px] font-bold text-[#646d7e] shrink-0">Sesi:</span>
+                <select
+                  value={activeSessionId}
+                  onChange={(e) => selectSession(e.target.value)}
+                  disabled={sending}
+                  aria-label="Pilih riwayat sesi chat AI"
+                  className="flex-1 min-w-0 px-3 py-1 rounded-full bg-[#f2f4f8] border border-[#e3e7f0] text-[11px] font-semibold text-[#11141c] focus:outline-none focus:border-[#4a5568] truncate cursor-pointer"
+                >
+                  {sessions.map((s) => (
+                    <option key={s.session_id} value={s.session_id}>
+                      {s.title} ({s.message_count} pesan · {s.updated_at_str})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Quick Prompt Chips */}
@@ -696,36 +899,69 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
                   </div>
                 )}
 
-                <div
-                  className={`max-w-[86%] rounded-2xl px-4 py-3 ${
-                    msg.sender === 'user'
-                      ? 'bg-[#1b202c] text-white'
-                      : 'bg-[#f4f6fa] border border-[#e6eaf2] text-[#11141c]'
-                  }`}
-                >
-                  <FormattedMessage text={msg.text} />
+                <div className={`max-w-[88%] space-y-2.5 ${msg.sender === 'user' ? '' : 'flex-1 min-w-0'}`}>
                   <div
-                    className={`flex items-center justify-between gap-3 text-[10px] mt-2 pt-1.5 border-t ${
+                    className={`rounded-2xl px-4 py-3 ${
                       msg.sender === 'user'
-                        ? 'border-white/15 text-white/70'
-                        : 'border-[#e3e7f0] text-[#646d7e]'
+                        ? 'bg-[#1b202c] text-white'
+                        : 'bg-[#f4f6fa] border border-[#e6eaf2] text-[#11141c]'
                     }`}
                   >
-                    <span className="font-mono flex items-center gap-1 font-semibold">
-                      {msg.sender === 'ai' && msg.engine ? (
-                        <>
-                          <Sparkles className="w-2.5 h-2.5 text-[#6b5ce7]" aria-hidden="true" />
-                          <span>{msg.engine}</span>
-                          {msg.didScan && (
-                            <span className="ml-1 px-1.5 py-0.2 rounded-full bg-[#e6f7f1] text-[#0b805f] text-[9px]">
-                              +Scan Baru
-                            </span>
-                          )}
-                        </>
-                      ) : null}
-                    </span>
-                    <span className="font-mono">{msg.time}</span>
+                    <FormattedMessage text={msg.text} />
+                    <div
+                      className={`flex items-center justify-between gap-3 text-[10px] mt-2 pt-1.5 border-t ${
+                        msg.sender === 'user'
+                          ? 'border-white/15 text-white/70'
+                          : 'border-[#e3e7f0] text-[#646d7e]'
+                      }`}
+                    >
+                      <span className="font-mono flex items-center gap-1 font-semibold">
+                        {msg.sender === 'ai' && msg.engine ? (
+                          <>
+                            <Sparkles className="w-2.5 h-2.5 text-[#6b5ce7]" aria-hidden="true" />
+                            <span>{msg.engine}</span>
+                            {msg.didScan && (
+                              <span className="ml-1 px-1.5 py-0.2 rounded-full bg-[#e6f7f1] text-[#0b805f] text-[9px]">
+                                +Scan Baru
+                              </span>
+                            )}
+                          </>
+                        ) : null}
+                      </span>
+                      <span className="font-mono">{msg.time}</span>
+                    </div>
                   </div>
+
+                  {msg.sender === 'ai' && msg.savedMemories && msg.savedMemories.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {msg.savedMemories.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setRightTab('memory')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#efebfd] hover:bg-[#e2dbfc] border border-[#d6cdfa] text-[#5544d4] text-[10.5px] font-bold transition-colors cursor-pointer text-left"
+                          title="Klik untuk melihat di tab Memori AI"
+                        >
+                          <BookmarkCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate max-w-[340px]">
+                            Tersimpan di Memori: {m.content}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.sender === 'ai' && msg.proposals && msg.proposals.length > 0 && (
+                    <div className="space-y-2.5">
+                      {msg.proposals.map((prop) => (
+                        <AiProposalCard
+                          key={prop.proposal_id}
+                          proposal={prop}
+                          onAuditUpdated={(freshAudit) => setAudit(freshAudit)}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {msg.sender === 'user' && (
@@ -784,32 +1020,44 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
         >
           {/* Tabs + Shortcut to Bulk Wi-Fi Sync */}
           <div className="px-4 py-3 border-b border-[#ebeff5] flex items-center justify-between gap-2 flex-wrap shrink-0">
-            <div className="inline-flex items-center p-1 bg-[#f2f4f8] rounded-full border border-[#e6eaf2] text-xs font-semibold">
+            <div className="inline-flex items-center p-1 bg-[#f2f4f8] rounded-full border border-[#e6eaf2] text-xs font-semibold flex-wrap">
               <button
                 type="button"
                 onClick={() => setRightTab('ssids')}
-                className={`px-3 py-1 rounded-full transition-colors cursor-pointer ${
+                className={`px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
                   rightTab === 'ssids'
                     ? 'bg-white text-[#11141c] font-bold shadow-xs'
                     : 'text-[#646d7e] hover:text-[#11141c]'
                 }`}
               >
-                SSID &amp; Sandi ({audit?.ssid_baselines?.length ?? 0})
+                SSID ({audit?.ssid_baselines?.length ?? 0})
               </button>
               <button
                 type="button"
                 onClick={() => setRightTab('aps')}
-                className={`px-3 py-1 rounded-full transition-colors cursor-pointer ${
+                className={`px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
                   rightTab === 'aps'
                     ? 'bg-white text-[#11141c] font-bold shadow-xs'
                     : 'text-[#646d7e] hover:text-[#11141c]'
                 }`}
               >
-                Daftar AP ({audit?.devices?.length ?? 0})
+                AP ({audit?.devices?.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('memory')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
+                  rightTab === 'memory'
+                    ? 'bg-white text-[#5544d4] font-bold shadow-xs'
+                    : 'text-[#646d7e] hover:text-[#11141c]'
+                }`}
+              >
+                <Brain className="w-3 h-3" aria-hidden="true" />
+                <span>Memori ({memories.length})</span>
               </button>
             </div>
 
-            {ssidPwdIssueIds.length > 0 && (
+            {ssidPwdIssueIds.length > 0 && rightTab !== 'memory' && (
               <button
                 type="button"
                 onClick={() => onOpenWifiSyncModal(ssidPwdIssueIds)}
@@ -822,7 +1070,108 @@ export const FleetAiAuditView: React.FC<FleetAiAuditViewProps> = ({
             )}
           </div>
 
-          {!audit?.scanned ? (
+          {rightTab === 'memory' ? (
+            <div className="flex-1 flex flex-col overflow-hidden text-xs">
+              {/* Add Memory Form */}
+              <form
+                onSubmit={handleAddMemory}
+                className="p-4 border-b border-[#ebeff5] bg-[#f7f8fb] space-y-2.5 shrink-0"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-[#11141c] flex items-center gap-1.5">
+                    <Brain className="w-4 h-4 text-[#6b5ce7]" aria-hidden="true" />
+                    <span>Memori Permanen AI</span>
+                  </span>
+                  <select
+                    value={newMemoryCat}
+                    onChange={(e) => setNewMemoryCat(e.target.value as AiMemoryItem['category'])}
+                    className="px-2.5 py-1 rounded-full bg-white border border-[#dfe4ef] text-[11px] font-semibold text-[#333c4d] focus:outline-none cursor-pointer"
+                  >
+                    <option value="exception">Pengecualian AP</option>
+                    <option value="rule">Aturan Standar</option>
+                    <option value="preference">Preferensi</option>
+                    <option value="note">Catatan</option>
+                  </select>
+                </div>
+                <p className="text-[11px] text-[#646d7e] leading-snug">
+                  Semua aturan di sini selalu diingat AI di setiap sesi chat agar Anda tidak perlu mengulanginya. Anda juga bisa mengetik <b>&ldquo;ingat ya, ...&rdquo;</b> langsung di chat.
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newMemoryText}
+                    onChange={(e) => setNewMemoryText(e.target.value)}
+                    placeholder="Contoh: APM-KEUANGAN-KASIR khusus SSID RSAM Kasir, jangan diubah"
+                    className="flex-1 px-3.5 py-2 rounded-full bg-white border border-[#dfe4ef] focus:border-[#4a5568] text-xs text-[#11141c] placeholder:text-[#8b95a7] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingMemory || newMemoryText.trim().length < 4}
+                    className="my-pill-dark px-3.5 py-2 text-[11px] font-bold cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    {savingMemory ? 'Menyimpan...' : 'Simpan'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Saved Memories List */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                {memories.length === 0 ? (
+                  <div className="py-10 px-4 text-center space-y-2 text-[#646d7e]">
+                    <div className="w-10 h-10 rounded-2xl bg-[#efebfd] text-[#6b5ce7] flex items-center justify-center mx-auto">
+                      <Brain className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <div className="font-bold text-[#11141c] text-xs">
+                      Belum ada catatan memori permanen
+                    </div>
+                    <p className="text-[11px] max-w-xs mx-auto leading-relaxed">
+                      Tambahkan pengecualian AP (misal: <i>&ldquo;APM-MR-SW memang khusus Meeting Room Lt3&rdquo;</i>) atau aturan standar supaya AI langsung paham di setiap audit.
+                    </p>
+                  </div>
+                ) : (
+                  memories.map((m) => {
+                    const catMeta =
+                      m.category === 'exception'
+                        ? { lbl: 'Pengecualian', cls: 'bg-[#fef5e6] text-[#b46808]' }
+                        : m.category === 'rule'
+                        ? { lbl: 'Aturan', cls: 'bg-[#e8f2fe] text-[#2574db]' }
+                        : m.category === 'preference'
+                        ? { lbl: 'Preferensi', cls: 'bg-[#efebfd] text-[#5544d4]' }
+                        : { lbl: 'Catatan', cls: 'bg-[#eef1f6] text-[#475166]' };
+                    return (
+                      <div
+                        key={m.id}
+                        className="p-3 rounded-2xl bg-[#f7f8fb] border border-[#e6eaf2] flex items-start justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold ${catMeta.cls}`}>
+                              {catMeta.lbl}
+                            </span>
+                            <span className="text-[10px] font-mono text-[#8b95a7]">
+                              {m.source === 'ai' ? 'Otomatis AI' : m.source === 'user' ? 'Dari Chat' : 'Manual'}
+                              {m.updated_at_str ? ` · ${m.updated_at_str}` : ''}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#11141c] leading-relaxed break-words">
+                            {m.content}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMemory(m.id)}
+                          title="Hapus memori ini"
+                          className="w-7 h-7 rounded-full hover:bg-[#fdecef] text-[#8b95a7] hover:text-[#c22548] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : !audit?.scanned ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-[#eef1f6] text-[#475166] flex items-center justify-center">
                 <Radio className="w-6 h-6" aria-hidden="true" />

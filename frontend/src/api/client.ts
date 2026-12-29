@@ -22,6 +22,10 @@ import {
   AiConfigResult,
   FleetAuditResponse,
   FleetAiChatResponse,
+  FleetAiActionExecuteResponse,
+  AiChatSession,
+  AiMemoryItem,
+  FleetAiStoredMessage,
   AuthUser,
   LoginResult,
   FloorPlan,
@@ -524,6 +528,7 @@ export const api = {
 
   async sendFleetAiChat(payload: {
     message: string;
+    session_id?: string;
     model?: string;
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
     auto_scan?: boolean;
@@ -535,6 +540,91 @@ export const api = {
       body: JSON.stringify(payload),
     });
     return handleResponse<FleetAiChatResponse>(res);
+  },
+
+  async getAiSessions(): Promise<{ ok: boolean; sessions: AiChatSession[] }> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-sessions`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse<{ ok: boolean; sessions: AiChatSession[] }>(res);
+  },
+
+  async createAiSession(title?: string): Promise<{ ok: boolean; session: AiChatSession }> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(title ? { title } : {}),
+    });
+    return handleResponse<{ ok: boolean; session: AiChatSession }>(res);
+  },
+
+  async deleteAiSession(sessionId: string): Promise<{ ok: boolean; session_id: string }> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse<{ ok: boolean; session_id: string }>(res);
+  },
+
+  async getAiSessionMessages(
+    sessionId: string
+  ): Promise<{ ok: boolean; session_id: string; messages: FleetAiStoredMessage[] }> {
+    const res = await fetch(
+      `${BASE_URL}/api/ai/fleet-sessions/${encodeURIComponent(sessionId)}/messages`,
+      { headers: { ...getAuthHeaders() } }
+    );
+    return handleResponse<{ ok: boolean; session_id: string; messages: FleetAiStoredMessage[] }>(res);
+  },
+
+  async getAiMemories(): Promise<{ ok: boolean; memories: AiMemoryItem[] }> {
+    const res = await fetch(`${BASE_URL}/api/ai/memories`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse<{ ok: boolean; memories: AiMemoryItem[] }>(res);
+  },
+
+  async addAiMemory(
+    category: AiMemoryItem['category'],
+    content: string
+  ): Promise<{ ok: boolean; memory: AiMemoryItem; memories: AiMemoryItem[] }> {
+    const res = await fetch(`${BASE_URL}/api/ai/memories`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ category, content }),
+    });
+    return handleResponse<{ ok: boolean; memory: AiMemoryItem; memories: AiMemoryItem[] }>(res);
+  },
+
+  async deleteAiMemory(memoryId: number): Promise<{ ok: boolean; id: number; memories: AiMemoryItem[] }> {
+    const res = await fetch(`${BASE_URL}/api/ai/memories/${memoryId}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse<{ ok: boolean; id: number; memories: AiMemoryItem[] }>(res);
+  },
+
+  async executeFleetAiAction(payload: {
+    proposal_id: string;
+    approved: boolean;
+    dry_run: boolean;
+    device_ids?: string[];
+    password?: string;
+  }): Promise<FleetAiActionExecuteResponse> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-actions/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<FleetAiActionExecuteResponse>(res);
+  },
+
+  async rejectFleetAiAction(proposalId: string): Promise<{ ok: boolean; proposal_id: string; status: string }> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-actions/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ proposal_id: proposalId }),
+    });
+    return handleResponse<{ ok: boolean; proposal_id: string; status: string }>(res);
   },
 
   async getAiModels(): Promise<AiModelsResult> {
