@@ -187,7 +187,7 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
-                Notifikasi Bot Telegram RSAM NOC
+                Notifikasi Bot Telegram
               </h3>
               <p className="text-xs text-slate-500 font-mono">
                 Peringatan otomatis insiden AP Down, High CPU &amp; Flapping
@@ -240,7 +240,7 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
                 <div>
                   <div className="font-bold text-xs text-slate-900">Aktifkan Notifikasi Telegram</div>
                   <div className="text-[11px] text-slate-500">
-                    Sistem akan memantau seluruh armada AP di background dan mengirimkan alert real-time.
+                    Sistem akan memantau seluruh AP di latar belakang dan mengirimkan peringatan secara langsung.
                   </div>
                 </div>
                 <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -372,7 +372,7 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
                   )}
 
                   <p className="text-[10px] text-slate-400 mt-1.5 leading-snug">
-                    Untuk ID grup NOC RSAM, undang bot ke grup lalu tekan <span className="font-semibold">Cari Chat ID Otomatis</span>.
+                    Untuk ID grup Telegram IT RSAM, undang bot ke grup lalu tekan <span className="font-semibold">Cari Chat ID Otomatis</span>.
                     Untuk akun pribadi, buka botnya di Telegram dan tekan <span className="font-semibold">/start</span> terlebih dahulu.
                   </p>
                 </div>

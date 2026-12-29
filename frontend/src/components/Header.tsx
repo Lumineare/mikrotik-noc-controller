@@ -24,9 +24,10 @@ interface HeaderProps {
 }
 
 const VIEW_TITLES: Record<ActiveView, string> = {
-  fleet: 'RSAM Controller',
+  fleet: 'Daftar AP',
   map: 'Denah & Heatmap',
   locator: 'Pelacak Klien',
+  ai_chat: 'Asisten AI',
   device: 'Detail Router',
 };
 

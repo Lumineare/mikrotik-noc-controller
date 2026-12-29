@@ -61,7 +61,7 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
   >([
     {
       sender: 'ai',
-      text: `Halo! Saya AI Network Assistant untuk router **${deviceName}**. Saya terhubung ke OmniRoute dengan telemetri live cAP ac RS Anwar Medika. Ada yang ingin Anda tanyakan atau optimalkan?`,
+      text: `Halo! Saya Asisten Jaringan AI untuk router **${deviceName}**. Saya terhubung ke OmniRoute dengan data langsung dari RS Anwar Medika. Ada yang ingin Anda tanyakan atau optimalkan?`,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       engine: 'OmniRoute',
     },
@@ -643,7 +643,7 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
               <Bot className="w-4 h-4" />
             </div>
             <div>
-              <h4 className="font-bold text-slate-900 text-sm">Konsultasi AI NOC Engineer</h4>
+              <h4 className="font-bold text-slate-900 text-sm">Asisten Jaringan AI</h4>
               <p className="text-slate-500 text-[11px]">
                 Tanya penyebab kelambatan, gangguan RF, atau konfigurasi terbaik untuk RS Anwar Medika
               </p>
@@ -660,7 +660,7 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
               <ChevronDown className="w-3 h-3 shrink-0" />
             </button>
             <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
-              Realtime Telemetry Active
+              Data Langsung Aktif
             </span>
 
             {showModelMenu && (
@@ -669,7 +669,7 @@ export const TabAiOptimizer: React.FC<TabAiOptimizerProps> = ({
                 <div className="absolute right-0 top-8 z-50 w-80 glass-modal rounded-2xl overflow-hidden">
                   <div className="px-3 py-2 glass-modal-header">
                     <p className="text-[11px] font-bold text-slate-900">Pilih Model AI</p>
-                    <p className="text-[10px] text-slate-500">Berlaku untuk konsultasi NOC di perangkat ini</p>
+                    <p className="text-[10px] text-slate-500">Berlaku untuk tanya-jawab di perangkat ini</p>
                   </div>
                   <div className="max-h-72 overflow-y-auto py-1">
                     {(aiModels.length ? aiModels : [{ id: 'auto/best-chat', name: 'Auto / Best Chat', desc: 'Otomatis' }]).map((m) => (

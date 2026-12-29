@@ -20,6 +20,8 @@ import {
   AiChatResult,
   AiModelsResult,
   AiConfigResult,
+  FleetAuditResponse,
+  FleetAiChatResponse,
   AuthUser,
   LoginResult,
   FloorPlan,
@@ -35,6 +37,7 @@ import {
   RoamingEvent,
   ClientTrailResponse,
   LocatorStats,
+  DailyClientsAverageResponse,
 } from '../types';
 
 const BASE_URL = '';
@@ -503,6 +506,37 @@ export const api = {
     return handleResponse<AiChatResult>(res);
   },
 
+  async getFleetAudit(): Promise<FleetAuditResponse> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-audit`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse<FleetAuditResponse>(res);
+  },
+
+  async scanFleetAudit(deviceIds?: string[]): Promise<FleetAuditResponse> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-audit/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(deviceIds && deviceIds.length > 0 ? { device_ids: deviceIds } : {}),
+    });
+    return handleResponse<FleetAuditResponse>(res);
+  },
+
+  async sendFleetAiChat(payload: {
+    message: string;
+    model?: string;
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    auto_scan?: boolean;
+    force_scan?: boolean;
+  }): Promise<FleetAiChatResponse> {
+    const res = await fetch(`${BASE_URL}/api/ai/fleet-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<FleetAiChatResponse>(res);
+  },
+
   async getAiModels(): Promise<AiModelsResult> {
     const res = await fetch(`${BASE_URL}/api/ai/models`);
     return handleResponse<AiModelsResult>(res);
@@ -750,6 +784,14 @@ export const api = {
     return handleResponse(res);
   },
 
+  async getDailyClientsAverage(days = 14, force = false): Promise<DailyClientsAverageResponse> {
+    const res = await fetch(
+      `${BASE_URL}/api/clients/daily-average?days=${encodeURIComponent(String(days))}&force=${force ? 'true' : 'false'}`,
+      { headers: { ...getAuthHeaders() } }
+    );
+    return handleResponse(res);
+  },
+
   async getClientTrail(mac: string): Promise<ClientTrailResponse> {
     const res = await fetch(`${BASE_URL}/api/clients/locator/${encodeURIComponent(mac)}/trail`, {
       headers: { ...getAuthHeaders() },
@@ -798,7 +840,7 @@ export const api = {
   },
 
   async syncFleetWifi(payload: {
-    action: 'rotate_password' | 'create_ssid' | 'rename_ssid';
+    action: 'rotate_password' | 'create_ssid' | 'rename_ssid' | 'delete_ssid';
     device_ids: string[];
     target_ssid: string;
     master_ssid?: string;
@@ -811,6 +853,7 @@ export const api = {
     hide_ssid?: boolean;
     add_bridge?: boolean;
     bridge_name?: string;
+    remove_unused_profile?: boolean;
     dry_run?: boolean;
   }): Promise<{
     ok: boolean;

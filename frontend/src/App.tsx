@@ -14,6 +14,7 @@ import { AlertModal } from './components/AlertModal';
 import { ActionProgressModal, useActionProgress } from './components/ActionProgressModal';
 import { FloorMapView } from './components/map/FloorMapView';
 import { ClientLocatorView } from './components/locator/ClientLocatorView';
+import { FleetAiAuditView } from './components/ai/FleetAiAuditView';
 import { TelegramSettingsModal } from './components/TelegramSettingsModal';
 import { OptimizeWizard } from './components/tabs/OptimizeWizard';
 import { FleetWifiSyncModal } from './components/FleetWifiSyncModal';
@@ -26,6 +27,7 @@ import {
   Home,
   MapPin,
   Footprints,
+  Bot,
   Server,
   Wrench,
   Send,
@@ -38,7 +40,7 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [fleet, setFleet] = useState<FleetDevice[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string>('');
-  const [activeView, setActiveView] = useState<'fleet' | 'device' | 'map' | 'locator'>('fleet');
+  const [activeView, setActiveView] = useState<'fleet' | 'device' | 'map' | 'locator' | 'ai_chat'>('fleet');
 
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [pollingInterval, setPollingInterval] = useState<number>(2); // seconds, 0 = pause
@@ -258,8 +260,8 @@ export default function App() {
       {
         loadingTitle: isEdit ? 'Memperbarui Router...' : 'Menambahkan Router...',
         loadingMessage: isEdit
-          ? `Menyimpan perubahan perangkat "${label}" dan menyegarkan armada...`
-          : `Mendaftarkan router "${label}" (${data.host}) dan mengecek status armada...`,
+          ? `Menyimpan perubahan "${label}" dan memperbarui daftar AP...`
+          : `Mendaftarkan "${label}" (${data.host}) dan memeriksa status...`,
         successTitle: isEdit ? 'Router Diperbarui!' : 'Router Berhasil Ditambahkan!',
         errorTitle: isEdit ? 'Gagal Memperbarui Router' : 'Gagal Menambahkan Router',
       },
@@ -290,7 +292,7 @@ export default function App() {
         await runAction(
           {
             loadingTitle: 'Menghapus Router...',
-            loadingMessage: `Menghapus "${name}" (${id}) dari daftar controller dan menyegarkan armada...`,
+            loadingMessage: `Menghapus "${name}" (${id}) dari daftar dan memperbarui status...`,
             successTitle: 'Router Berhasil Dihapus!',
             errorTitle: 'Gagal Menghapus Router',
           },
@@ -426,7 +428,7 @@ export default function App() {
           <Activity className="w-6 h-6 animate-pulse text-[#3b4459]" />
         </div>
         <div className="text-xs text-[#646d7e] font-semibold tracking-wider uppercase">
-          Memverifikasi Sesi NOC RS Anwar Medika...
+          Memeriksa sesi login...
         </div>
       </div>
     );
@@ -521,6 +523,11 @@ export default function App() {
                 setActiveView('map');
               }}
             />
+          ) : activeView === 'ai_chat' ? (
+            <FleetAiAuditView
+              onSelectDevice={handleSelectDevice}
+              onOpenWifiSyncModal={handleOpenWifiSyncModal}
+            />
           ) : dashboardData ? (
             <DeviceWorkspace
               data={dashboardData}
@@ -547,8 +554,8 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveView('fleet')}
-          aria-label="Armada AP"
-          title="Armada AP"
+          aria-label="Daftar AP"
+          title="Daftar AP"
           className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
             activeView === 'fleet'
               ? 'bg-[#cfd7e8] text-[#11141c]'
@@ -588,6 +595,20 @@ export default function App() {
 
         <button
           type="button"
+          onClick={() => setActiveView('ai_chat')}
+          aria-label="Asisten AI"
+          title="Asisten AI & Audit Semua AP"
+          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            activeView === 'ai_chat'
+              ? 'bg-[#cfd7e8] text-[#11141c]'
+              : 'text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c]'
+          }`}
+        >
+          <Bot className="w-5 h-5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveView('device')}
           aria-label="Detail Router"
           title="Detail Router"
@@ -603,8 +624,8 @@ export default function App() {
         <button
           type="button"
           onClick={() => handleOpenOptimizeModal()}
-          aria-label="AI Optimize Armada"
-          title="AI Optimize Armada"
+          aria-label="Optimasi AI (Semua AP)"
+          title="Optimasi AI"
           className="w-11 h-11 rounded-full flex items-center justify-center text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c] transition-all cursor-pointer"
         >
           <Wrench className="w-5 h-5" aria-hidden="true" />
@@ -613,8 +634,8 @@ export default function App() {
         <button
           type="button"
           onClick={() => setIsTelegramModalOpen(true)}
-          aria-label="Pengaturan Telegram Alert"
-          title="Telegram Alert"
+          aria-label="Pengaturan Notifikasi Telegram"
+          title="Notifikasi Telegram"
           className="w-11 h-11 rounded-full flex items-center justify-center text-[#5a657a] hover:bg-[#eef1f6] hover:text-[#11141c] transition-all cursor-pointer"
         >
           <Send className="w-5 h-5" aria-hidden="true" />
@@ -662,12 +683,12 @@ export default function App() {
           >
             <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3.5 glass-modal-header">
               <span className="text-sm font-extrabold text-[#11141c]">
-                AI Optimize Armada (RRM / Antigravity)
+                Optimasi Wi-Fi AI (Semua AP)
               </span>
               <button
                 type="button"
                 onClick={() => setIsOptimizeModalOpen(false)}
-                aria-label="Tutup AI Optimize"
+                aria-label="Tutup Optimasi AI"
                 className="w-8 h-8 flex items-center justify-center rounded-full text-[#646d7e] hover:text-[#11141c] hover:bg-[#eef1f6] transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -710,8 +731,8 @@ export default function App() {
       {/* Logout Confirmation Modal */}
       <ConfirmModal
         isOpen={isLogoutModalOpen}
-        title="Keluar dari Sesi NOC?"
-        message="Sesi socket API Anda akan diakhiri. Anda perlu memasukkan kredensial login kembali untuk mengakses dashboard 82 perangkat router RS Anwar Medika."
+        title="Keluar dari Dashboard?"
+        message={`Sesi Anda akan diakhiri. Anda perlu login kembali untuk mengakses ${devices.length} perangkat AP RS Anwar Medika.`}
         confirmText="Ya, Keluar Sesi"
         cancelText="Batal"
         type="logout"

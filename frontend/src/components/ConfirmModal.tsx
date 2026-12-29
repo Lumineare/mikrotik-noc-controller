@@ -116,7 +116,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                 </div>
                 <div>
                   <div className="text-xs font-bold text-slate-800">{userName}</div>
-                  <div className="text-[10px] text-blue-600 font-mono font-medium">{userRole || 'NOC Lead'}</div>
+                  <div className="text-[10px] text-blue-600 font-mono font-medium">{userRole || 'Admin IT'}</div>
                 </div>
               </div>
               <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono font-semibold">

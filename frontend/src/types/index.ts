@@ -789,5 +789,170 @@ export interface LocatorStats {
   }>;
 }
 
+export interface DailyClientPoint {
+  day: string;
+  avg_clients: number;
+  min_clients: number;
+  max_clients: number;
+  avg_2g: number;
+  avg_5g: number;
+  unique_macs: number;
+  samples: number;
+  avg_aps: number;
+  is_today: boolean;
+}
+
+export interface DailyClientsSummary {
+  overall_avg_clients: number;
+  peak_day: {
+    day: string;
+    avg_clients: number;
+    max_clients: number;
+  } | null;
+  lowest_day: {
+    day: string;
+    avg_clients: number;
+    min_clients: number;
+  } | null;
+  latest_day: {
+    day: string;
+    avg_clients: number;
+    max_clients: number;
+    is_today: boolean;
+  } | null;
+  total_days: number;
+}
+
+export interface DailyClientsAverageResponse {
+  status: string;
+  days_requested: number;
+  days_available: number;
+  series: DailyClientPoint[];
+  summary: DailyClientsSummary;
+  generated_at: number;
+}
+
+export interface FleetAuditIssue {
+  severity: 'critical' | 'warning' | 'info';
+  category: 'ssid' | 'password' | 'vlan' | 'radio' | 'bridge' | 'security' | 'system' | 'offline';
+  message: string;
+}
+
+export interface FleetAuditWireless {
+  name: string;
+  is_master: boolean;
+  master_interface: string;
+  band: string;
+  ssid: string;
+  disabled: boolean;
+  hide_ssid: boolean;
+  frequency: string;
+  channel_width: string;
+  tx_power: string;
+  country: string;
+  frequency_mode: string;
+  vlan_mode: string;
+  vlan_id: string;
+  vlan_label: string;
+  security_profile: string;
+  security_mode: string;
+  password_set: boolean;
+  password_broken: boolean;
+  password_len: number;
+  password_hash: string;
+  uses_legacy_crypto: boolean;
+  in_bridge: boolean;
+}
+
+export interface FleetAuditDevice {
+  device_id: string;
+  device_name: string;
+  host: string;
+  group: string;
+  online: boolean;
+  error: string | null;
+  identity: string;
+  board: string;
+  version: string;
+  uptime: string;
+  cpu_load: number;
+  free_mem_mb: number;
+  free_hdd_kb: number;
+  wireless: FleetAuditWireless[];
+  security_profiles_count: number;
+  insecure_services: string[];
+  dns_remote_requests: boolean;
+  has_min_rssi: boolean;
+  issues: FleetAuditIssue[];
+  critical_count: number;
+  warning_count: number;
+  info_count: number;
+  has_ssid_issue: boolean;
+  has_password_issue: boolean;
+  has_vlan_issue: boolean;
+  has_radio_issue: boolean;
+  has_security_issue: boolean;
+}
+
+export interface FleetAuditSsidBaseline {
+  ssid: string;
+  is_standard: boolean;
+  ap_count: number;
+  missing_ap_count: number;
+  enabled_ap_count: number;
+  band_2g_ap_count: number;
+  band_5g_ap_count: number;
+  expected_dual_band: boolean;
+  expected_password_set: boolean;
+  pwd_set_ifaces: number;
+  open_ifaces: number;
+  majority_password_hash: string;
+  password_hash_variants: Array<{
+    hash: string;
+    ap_count: number;
+    sample_aps: string[];
+  }>;
+  majority_vlan: string;
+  is_master_ssid: boolean;
+}
+
+export interface FleetAuditSummary {
+  total_aps: number;
+  online_aps: number;
+  offline_aps: number;
+  clean_aps: number;
+  aps_with_issues: number;
+  ssid_issue_aps: number;
+  password_issue_aps: number;
+  password_missing_aps: number;
+  password_mismatch_aps: number;
+  vlan_issue_aps: number;
+  radio_issue_aps: number;
+  security_issue_aps: number;
+}
+
+export interface FleetAuditResponse {
+  ok: boolean;
+  scanned: boolean;
+  scanned_at?: number;
+  scanned_at_str?: string;
+  duration_sec?: number;
+  summary: FleetAuditSummary | null;
+  ssid_baselines: FleetAuditSsidBaseline[];
+  devices: FleetAuditDevice[];
+}
+
+export interface FleetAiChatResponse {
+  ok: boolean;
+  reply: string;
+  timestamp: string;
+  engine: string;
+  model: string;
+  did_scan: boolean;
+  scanned_at?: number;
+  scanned_at_str?: string;
+  audit?: FleetAuditResponse | null;
+}
+
 
 

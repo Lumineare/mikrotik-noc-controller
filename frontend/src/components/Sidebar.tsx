@@ -4,6 +4,7 @@ import {
   Layers,
   MapPin,
   Footprints,
+  Bot,
   Server,
   SlidersHorizontal,
   Wifi,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 import { AuthUser, Device } from '../types';
 
-export type ActiveView = 'fleet' | 'device' | 'map' | 'locator';
+export type ActiveView = 'fleet' | 'device' | 'map' | 'locator' | 'ai_chat';
 
 interface SidebarProps {
   activeView: ActiveView;
@@ -108,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`flex items-center gap-3 min-w-0 text-left cursor-pointer ${
             isCompact ? 'justify-center' : ''
           }`}
-          title="RSAM NOC Fleet Controller"
+          title="Manajemen Wi-Fi RSAM"
         >
           <div className="w-9 h-9 rounded-2xl bg-[#d7dfef] text-[#11141c] flex items-center justify-center shrink-0">
             <Activity className="w-4 h-4" aria-hidden="true" />
@@ -116,13 +117,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {!isCompact && (
             <div className="min-w-0">
               <div className="font-extrabold text-sm tracking-tight text-[#11141c] flex items-center gap-1.5 leading-tight">
-                <span>RSAM NOC</span>
+                <span>Wi-Fi RSAM</span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#eef1f6] text-[#475166] font-mono font-bold">
                   v7
                 </span>
               </div>
               <div className="text-[11px] text-[#646d7e] truncate">
-                Fleet Controller
+                Manajemen AP
               </div>
             </div>
           )}
@@ -170,20 +171,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div>
           {!isCompact && (
             <div className="px-3 mb-1.5 text-[10px] font-mono font-bold uppercase tracking-widest text-[#8b95a7]">
-              Monitoring
+              Pemantauan
             </div>
           )}
           <div className="space-y-0.5">
             <button
               type="button"
               onClick={() => handleNav('fleet')}
-              title="Armada AP"
+              title="Daftar AP"
               className={navBtnClass(activeView === 'fleet', isCompact)}
             >
               <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
               {!isCompact && (
                 <>
-                  <span className="flex-1 text-left truncate">Armada AP</span>
+                  <span className="flex-1 text-left truncate">Daftar AP</span>
                   <span
                     className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${
                       activeView === 'fleet'
@@ -219,6 +220,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             <button
               type="button"
+              onClick={() => handleNav('ai_chat')}
+              title="Asisten AI & Audit Semua AP"
+              className={navBtnClass(activeView === 'ai_chat', isCompact)}
+            >
+              <Bot className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {!isCompact && (
+                <>
+                  <span className="flex-1 text-left truncate">Asisten AI</span>
+                  <span
+                    className={`text-[9.5px] px-1.5 py-0.5 rounded-full font-mono font-bold ${
+                      activeView === 'ai_chat'
+                        ? 'bg-white/80 text-[#6b5ce7]'
+                        : 'bg-[#efebfd] text-[#6b5ce7]'
+                    }`}
+                  >
+                    Audit
+                  </span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => handleNav('device')}
               title={activeDevice ? `Detail Router: ${activeDevice.name}` : 'Detail Router'}
               className={navBtnClass(activeView === 'device', isCompact)}
@@ -238,11 +262,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Group 2: Fitur Armada */}
+        {/* Group 2: Kelola Massal */}
         <div>
           {!isCompact ? (
             <div className="px-3 mb-1.5 text-[10px] font-mono font-bold uppercase tracking-widest text-[#8b95a7]">
-              Fitur Armada
+              Kelola Massal
             </div>
           ) : (
             <div className="h-px bg-[#ebeff5] mx-2 my-1.5" />
@@ -251,7 +275,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => handleAction(onOpenOptimizeModal)}
-              title="AI Optimize Armada"
+              title="Optimasi Channel AI untuk Semua AP"
               className={`w-full flex items-center gap-2.5 rounded-2xl text-xs font-semibold text-[#333c4d] hover:bg-[#f2f4f8] hover:text-[#11141c] transition-colors cursor-pointer ${
                 isCompact ? 'justify-center p-1.5' : 'px-2.5 py-1.5'
               }`}
@@ -259,7 +283,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="w-6 h-6 rounded-lg bg-[#efebfd] text-[#6b5ce7] flex items-center justify-center shrink-0">
                 <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
-              {!isCompact && <span className="flex-1 text-left truncate">AI Optimize</span>}
+              {!isCompact && <span className="flex-1 text-left truncate">Optimasi AI</span>}
             </button>
 
             <button
@@ -273,13 +297,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="w-6 h-6 rounded-lg bg-[#e6f7f1] text-[#0e9f77] flex items-center justify-center shrink-0">
                 <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
-              {!isCompact && <span className="flex-1 text-left truncate">Wi-Fi Sync</span>}
+              {!isCompact && <span className="flex-1 text-left truncate">Sinkronisasi Wi-Fi</span>}
             </button>
 
             <button
               type="button"
               onClick={() => handleAction(onOpenMinRssiModal)}
-              title="Min-RSSI Access-List (Anti-Sticky Client)"
+              title="Atur Batas Sinyal Minimum (Roaming)"
               className={`w-full flex items-center gap-2.5 rounded-2xl text-xs font-semibold text-[#333c4d] hover:bg-[#f2f4f8] hover:text-[#11141c] transition-colors cursor-pointer ${
                 isCompact ? 'justify-center p-1.5' : 'px-2.5 py-1.5'
               }`}
@@ -287,13 +311,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="w-6 h-6 rounded-lg bg-[#fdecef] text-[#d9385a] flex items-center justify-center shrink-0">
                 <SignalLow className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
-              {!isCompact && <span className="flex-1 text-left truncate">Min-RSSI</span>}
+              {!isCompact && <span className="flex-1 text-left truncate">Batas Sinyal</span>}
             </button>
 
             <button
               type="button"
               onClick={() => handleAction(onOpenRfDistanceModal)}
-              title="Estimasi Jarak & Daftar Tetangga RF Antar-AP"
+              title="Estimasi Jarak & Daftar Tetangga Antar-AP"
               className={`w-full flex items-center gap-2.5 rounded-2xl text-xs font-semibold text-[#333c4d] hover:bg-[#f2f4f8] hover:text-[#11141c] transition-colors cursor-pointer ${
                 isCompact ? 'justify-center p-1.5' : 'px-2.5 py-1.5'
               }`}
@@ -307,7 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => handleAction(onOpenBatchModal)}
-              title="Jalankan Batch Script RouterOS Massal"
+              title="Jalankan Skrip RouterOS Massal"
               className={`w-full flex items-center gap-2.5 rounded-2xl text-xs font-semibold text-[#333c4d] hover:bg-[#f2f4f8] hover:text-[#11141c] transition-colors cursor-pointer ${
                 isCompact ? 'justify-center p-1.5' : 'px-2.5 py-1.5'
               }`}
@@ -315,16 +339,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="w-6 h-6 rounded-lg bg-[#e8f2fe] text-[#2574db] flex items-center justify-center shrink-0">
                 <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
-              {!isCompact && <span className="flex-1 text-left truncate">Batch Script</span>}
+              {!isCompact && <span className="flex-1 text-left truncate">Skrip Massal</span>}
             </button>
           </div>
         </div>
 
-        {/* Group 3: Operasional */}
+        {/* Group 3: Sistem */}
         <div>
           {!isCompact ? (
             <div className="px-3 mb-1.5 text-[10px] font-mono font-bold uppercase tracking-widest text-[#8b95a7]">
-              Operasional
+              Sistem
             </div>
           ) : (
             <div className="h-px bg-[#ebeff5] mx-2 my-1.5" />
@@ -341,7 +365,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="w-6 h-6 rounded-lg bg-[#e8f2fe] text-[#2574db] flex items-center justify-center shrink-0">
                 <Send className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
-              {!isCompact && <span className="flex-1 text-left truncate">Telegram Alert</span>}
+              {!isCompact && <span className="flex-1 text-left truncate">Notifikasi Telegram</span>}
             </button>
 
             <button
@@ -388,8 +412,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => handleAction(onLogout)}
-              aria-label="Logout dari Fleet Controller"
-              title="Logout"
+              aria-label="Keluar dari aplikasi"
+              title="Keluar"
               className="w-8 h-8 flex items-center justify-center text-[#646d7e] hover:text-[#d9385a] hover:bg-[#fdecef] rounded-full transition-colors cursor-pointer shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
@@ -418,7 +442,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <aside
             role="dialog"
             aria-modal="true"
-            aria-label="Navigasi RSAM NOC"
+            aria-label="Menu navigasi"
             onClick={(e) => e.stopPropagation()}
             className="w-72 max-w-[84vw] h-full bg-white border-r border-[#e3e7f0] shadow-2xl"
           >

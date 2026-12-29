@@ -164,6 +164,20 @@ def init_noc_db():
                 details TEXT
             )
         """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS daily_client_stats (
+                day TEXT PRIMARY KEY,
+                avg_clients REAL NOT NULL,
+                min_clients INTEGER NOT NULL,
+                max_clients INTEGER NOT NULL,
+                avg_2g REAL NOT NULL DEFAULT 0,
+                avg_5g REAL NOT NULL DEFAULT 0,
+                unique_macs INTEGER NOT NULL DEFAULT 0,
+                samples INTEGER NOT NULL DEFAULT 0,
+                avg_aps REAL NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL
+            )
+        """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_dev ON fleet_telemetry (device_id, timestamp)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON fleet_telemetry (timestamp)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_alerts_time ON alert_history (created_at DESC)")
@@ -276,8 +290,173 @@ NOC_TELEMETRY_DAYS = max(1, int(os.getenv("NOC_TELEMETRY_DAYS", "7") or 7))
 NOC_RF_SAMPLES_DAYS = max(1, int(os.getenv("NOC_RF_SAMPLES_DAYS", "14") or 14))
 NOC_ROAM_EVENTS_DAYS = max(1, int(os.getenv("NOC_ROAM_EVENTS_DAYS", "30") or 30))
 NOC_ALERT_HISTORY_DAYS = max(1, int(os.getenv("NOC_ALERT_HISTORY_DAYS", "60") or 60))
+NOC_DAILY_CLIENTS_DAYS = max(30, int(os.getenv("NOC_DAILY_CLIENTS_DAYS", "365") or 365))
 NOC_DB_PRUNE_INTERVAL_SEC = max(600, int(os.getenv("NOC_DB_PRUNE_INTERVAL_SEC", "21600") or 21600))
 _LAST_DB_PRUNE_TS = 0.0
+
+_DAILY_CLIENTS_CACHE: dict = {}
+_DAILY_CLIENTS_CACHE_LOCK = threading.Lock()
+_DAILY_CLIENTS_TTL_SEC = 60.0
+
+
+def _local_day_start_ts(day_str: str) -> float:
+    dt = datetime.datetime.strptime(day_str, "%Y-%m-%d")
+    return dt.timestamp()
+
+
+def _query_rf_daily_client_stats(
+    conn: sqlite3.Connection,
+    min_ts: float = 0.0,
+    max_day_exclusive: str | None = None,
+) -> list[dict]:
+    """Hitung statistik harian klien terhubung dari bucket 5 menit di rf_samples."""
+    sql = """
+        WITH bucket_counts AS (
+            SELECT
+                date(ts, 'unixepoch', 'localtime') AS day,
+                CAST(ts / 300 AS INTEGER) AS bucket,
+                COUNT(DISTINCT mac) AS total_clients,
+                COUNT(DISTINCT CASE WHEN band = '2g' THEN mac END) AS clients_2g,
+                COUNT(DISTINCT CASE WHEN band = '5g' THEN mac END) AS clients_5g,
+                COUNT(DISTINCT device_id) AS active_aps
+            FROM rf_samples
+            WHERE ts >= ? AND mac IS NOT NULL AND mac != ''
+            GROUP BY day, bucket
+        ),
+        day_max_aps AS (
+            SELECT day, MAX(active_aps) AS max_aps
+            FROM bucket_counts
+            GROUP BY day
+        ),
+        clean_buckets AS (
+            SELECT b.*
+            FROM bucket_counts b
+            JOIN day_max_aps d ON b.day = d.day
+            WHERE b.active_aps >= MAX(1, CAST(d.max_aps * 0.5 AS INTEGER))
+        ),
+        day_uniq AS (
+            SELECT
+                date(ts, 'unixepoch', 'localtime') AS day,
+                COUNT(DISTINCT mac) AS unique_macs
+            FROM rf_samples
+            WHERE ts >= ? AND mac IS NOT NULL AND mac != ''
+            GROUP BY day
+        )
+        SELECT
+            c.day,
+            ROUND(AVG(c.total_clients), 1) AS avg_clients,
+            MIN(c.total_clients) AS min_clients,
+            MAX(c.total_clients) AS max_clients,
+            ROUND(AVG(c.clients_2g), 1) AS avg_2g,
+            ROUND(AVG(c.clients_5g), 1) AS avg_5g,
+            u.unique_macs,
+            COUNT(*) AS samples,
+            ROUND(AVG(c.active_aps), 1) AS avg_aps
+        FROM clean_buckets c
+        JOIN day_uniq u ON c.day = u.day
+        GROUP BY c.day
+        ORDER BY c.day ASC
+    """
+    try:
+        rows = conn.execute(sql, (min_ts, min_ts)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+    out: list[dict] = []
+    for r in rows:
+        day_val = str(r[0] or "")
+        if not day_val:
+            continue
+        if max_day_exclusive and day_val >= max_day_exclusive:
+            continue
+        out.append({
+            "day": day_val,
+            "avg_clients": float(r[1] or 0.0),
+            "min_clients": int(r[2] or 0),
+            "max_clients": int(r[3] or 0),
+            "avg_2g": float(r[4] or 0.0),
+            "avg_5g": float(r[5] or 0.0),
+            "unique_macs": int(r[6] or 0),
+            "samples": int(r[7] or 0),
+            "avg_aps": float(r[8] or 0.0),
+        })
+    return out
+
+
+def _sync_completed_daily_client_stats(conn: sqlite3.Connection) -> int:
+    """Simpan ringkasan harian yang sudah selesai ke daily_client_stats sebelum rf_samples dipangkas."""
+    now_dt = datetime.datetime.now()
+    today_str = now_dt.strftime("%Y-%m-%d")
+    today_start_ts = _local_day_start_ts(today_str)
+
+    try:
+        min_max = conn.execute(
+            "SELECT MIN(ts), MAX(ts) FROM rf_samples WHERE ts < ?",
+            (today_start_ts,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return 0
+
+    if not min_max or min_max[0] is None:
+        return 0
+
+    min_past_day = datetime.datetime.fromtimestamp(float(min_max[0])).strftime("%Y-%m-%d")
+    max_past_day = datetime.datetime.fromtimestamp(float(min_max[1])).strftime("%Y-%m-%d")
+
+    existing_rows = conn.execute(
+        "SELECT day, updated_at FROM daily_client_stats WHERE day >= ? AND day < ?",
+        (min_past_day, today_str),
+    ).fetchall()
+    existing_map = {str(d): float(u or 0.0) for d, u in existing_rows}
+
+    cur_dt = datetime.datetime.strptime(min_past_day, "%Y-%m-%d")
+    end_dt = datetime.datetime.strptime(min(max_past_day, today_str), "%Y-%m-%d")
+    if end_dt.strftime("%Y-%m-%d") >= today_str:
+        end_dt = datetime.datetime.strptime(today_str, "%Y-%m-%d") - datetime.timedelta(days=1)
+
+    earliest_missing_day: str | None = None
+    while cur_dt <= end_dt:
+        d_str = cur_dt.strftime("%Y-%m-%d")
+        next_day_ts = (cur_dt + datetime.timedelta(days=1)).timestamp()
+        upd = existing_map.get(d_str)
+        if upd is None or upd < next_day_ts:
+            earliest_missing_day = d_str
+            break
+        cur_dt += datetime.timedelta(days=1)
+
+    if earliest_missing_day is None:
+        return 0
+
+    min_ts = _local_day_start_ts(earliest_missing_day)
+    computed = _query_rf_daily_client_stats(conn, min_ts=min_ts, max_day_exclusive=today_str)
+    if not computed:
+        return 0
+
+    now_ts = time.time()
+    payload = [
+        (
+            r["day"],
+            r["avg_clients"],
+            r["min_clients"],
+            r["max_clients"],
+            r["avg_2g"],
+            r["avg_5g"],
+            r["unique_macs"],
+            r["samples"],
+            r["avg_aps"],
+            now_ts,
+        )
+        for r in computed
+    ]
+    conn.executemany(
+        """
+        INSERT OR REPLACE INTO daily_client_stats
+            (day, avg_clients, min_clients, max_clients, avg_2g, avg_5g, unique_macs, samples, avg_aps, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        payload,
+    )
+    return len(payload)
 
 
 def db_prune_history(allow_vacuum: bool = True) -> dict:
@@ -291,6 +470,12 @@ def db_prune_history(allow_vacuum: bool = True) -> dict:
         try:
             conn = sqlite3.connect(str(NOC_DB_FILE), timeout=15.0)
             c = conn.cursor()
+            # Amankan ringkasan harian sebelum raw rf_samples > 14 hari dipangkas
+            try:
+                _sync_completed_daily_client_stats(conn)
+                conn.commit()
+            except Exception:
+                pass
             prune_rules = [
                 ("fleet_telemetry", "timestamp", now_ts - NOC_TELEMETRY_DAYS * 86400),
                 ("rf_samples", "ts", now_ts - NOC_RF_SAMPLES_DAYS * 86400),
@@ -305,6 +490,12 @@ def db_prune_history(allow_vacuum: bool = True) -> dict:
                     deleted[tbl] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
                 except sqlite3.OperationalError:
                     deleted[tbl] = 0
+            try:
+                cutoff_day = (datetime.datetime.now() - datetime.timedelta(days=NOC_DAILY_CLIENTS_DAYS)).strftime("%Y-%m-%d")
+                cur = c.execute('DELETE FROM "daily_client_stats" WHERE day < ?', (cutoff_day,))
+                deleted["daily_client_stats"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            except sqlite3.OperationalError:
+                deleted["daily_client_stats"] = 0
             conn.commit()
             try:
                 c.execute("PRAGMA optimize")
@@ -1059,29 +1250,118 @@ VENDOR_BRAND_RULES: list[tuple[tuple[str, ...], str | None, str | None]] = [
     (("MICROSOFT",), "Microsoft", "laptop"),
     (("MICRO-STAR", "MSI"), "MSI", "laptop"),
     (("TOSHIBA",), "Toshiba", "laptop"),
-    (("MURATA", "ALPS", "AZUREWAVE", "LITEON", "LITE-ON", "FOXCONN", "WISTRON", "QUANTA",
-      "COMPAL", "CHICONY", "HON HAI", "PEGATRON", "CYBERTAN", "CLOUD NETWORK"), None, "unknown"),
+    # OEM/ODM Wi-Fi modules commonly built into hospital PCs / laptops
+    (("HON HAI", "FOXCONN", "CLOUD NETWORK", "CHONGQING FUGUI"), "Foxconn", "laptop"),
+    (("CYBERTAN",), "CyberTAN", "laptop"),
+    (("LITEON", "LITE-ON"), "Lite-On", "laptop"),
+    (("AZUREWAVE",), "AzureWave", "laptop"),
+    (("CHIUN MAI",), "Foxconn ODM", "unknown"),
+    (("INPRO COMM", "INPRO"), "InPro", "unknown"),
+    (("MURATA",), "Murata", "unknown"),
+    (("WNC",), "WNC", "unknown"),
+    (("SEQUEL",), "Sequel", "unknown"),
+    (("TWINHAN",), "TwinHan", "unknown"),
+    (("BYD ELECTRONIC",), "BYD", "unknown"),
+    (("FEITENGYUN",), "Feitengyun", "unknown"),
+    (("AIRGO",), "Airgo", "unknown"),
+    (("ALPS", "WISTRON", "QUANTA", "COMPAL", "CHICONY", "PEGATRON"), None, "unknown"),
+    # VoIP phones
     (("GRANDSTREAM",), "Grandstream", "voip"),
     (("YEALINK",), "Yealink", "voip"),
+    (("EASY3CALL",), "Easy3Call", "voip"),
+    # Network equipment (MikroTik uses "Routerboard.com" in IEEE OUI)
     (("TP-LINK", "TP LINK"), "TP-Link", "network"),
-    (("MIKROTIK",), "MikroTik", "network"),
+    (("MIKROTIK", "ROUTERBOARD"), "MikroTik", "network"),
     (("UBIQUITI",), "Ubiquiti", "network"),
     (("CISCO",), "Cisco", "network"),
+    (("GIGABIT OPTICS",), "Gigabit Optics", "network"),
+    # Mobile & consumer electronics
     (("ZTE",), "ZTE", "mobile"),
     (("ONE PLUS", "ONEPLUS"), "OnePlus", "mobile"),
     (("GOOGLE",), "Google", "mobile"),
     (("MOTOROLA", "MOTOROLA MOBILITY"), "Motorola", "mobile"),
     (("NOKIA",), "Nokia", "mobile"),
     (("SONY",), "Sony", "mobile"),
-    (("LG ELECTRONICS", "LG INNOTEK"), "LG", "mobile"),
+    (("LG INNOTEK",), "LG", "unknown"),
+    (("LG ELECTRONICS",), "LG", "mobile"),
+    (("BBK EDUCATIONAL", "BBK"), "BBK", "tablet"),
+    # Smart TV / Android Box / IoT Wi-Fi modules
     (("ESPRESSIF",), "Espressif", "iot"),
     (("RASPBERRY PI",), "Raspberry Pi", "iot"),
-    (("GSA", "GAOSHENGDA"), "Gaoshengda", "unknown"),
-    (("ALTOBEAM",), "AltoBeam", "unknown"),
-    (("EASY3CALL",), "Easy3Call", "voip"),
+    (("GSA", "GAOSHENGDA"), "Gaoshengda", "iot"),
+    (("FN-LINK",), "FN-Link", "iot"),
+    (("ALTOBEAM",), "AltoBeam", "iot"),
+    (("AI-LINK",), "AI-Link", "iot"),
     (("HUI ZHOU",), "HuiZhou", "unknown"),
     (("ALLWINNER", "ROCKCHIP", "AMLOGIC"), "Generic SoC", "iot"),
 ]
+
+_DIRECT_LAPTOP_BRANDS = {"Lenovo", "Dell", "HP", "ASUS", "Acer", "Microsoft", "MSI", "Toshiba"}
+_IOT_MODULE_BRANDS = {"Gaoshengda", "FN-Link", "AltoBeam", "AI-Link"}
+_HOSTNAME_LAPTOP_RE = re.compile(r"(?:^|[-_])(LAPTOP|DESKTOP|NOTEBOOK|PC|LP)(?:[-_]|$)", re.IGNORECASE)
+
+
+def _infer_type_from_hostname(hostname: str, fallback: str = "unknown") -> str:
+    if fallback not in ("unknown", "iot", "network") or not hostname:
+        return fallback
+    if _HOSTNAME_LAPTOP_RE.search(hostname):
+        return "laptop"
+    return fallback
+
+
+def _build_familiar_ieee_label(brand: str, dev_type: str, prefix: str, org: str) -> tuple[str, str]:
+    """Return (model_series, device_name) with familiar Indonesian labels."""
+    hint = OUI_SERIES_HINTS.get(prefix)
+    org_up = (org or "").upper()
+
+    if dev_type == "mobile":
+        if brand == "Apple":
+            ms = hint or "iPhone / iPad"
+            return ms, f"iPhone / iPad" if not hint else f"Apple {hint}"
+        if brand == "Samsung":
+            if "ELECTRO-MECHANICS" in org_up:
+                return "Perangkat Samsung", "Perangkat Samsung"
+            ms = hint or "HP / Galaxy"
+            return ms, f"Samsung {hint}" if hint else "HP Samsung"
+        if brand == "Xiaomi":
+            ms = hint or "HP / Redmi"
+            return ms, f"Xiaomi {hint}" if hint else "HP Xiaomi"
+        if brand == "Huawei":
+            ms = hint or "HP / Tablet"
+            return ms, f"Huawei {hint}" if hint else "HP Huawei"
+        if brand == "Google":
+            return hint or "Pixel / Android", "HP Google Pixel"
+        return hint or "HP Android", f"HP {brand}"
+
+    if dev_type == "laptop":
+        if brand in _DIRECT_LAPTOP_BRANDS:
+            ms = hint or "Laptop / PC"
+            return ms, f"{brand} {hint}" if hint else f"Laptop {brand}"
+        ms = hint or "Laptop / PC"
+        return ms, f"Laptop / PC ({brand})"
+
+    if dev_type == "tablet":
+        ms = hint or "Tablet / Gadget"
+        return ms, f"Tablet / Gadget ({brand})"
+
+    if dev_type == "voip":
+        return "Telepon IP", f"Telepon IP {brand}"
+
+    if dev_type == "network":
+        return "Router / AP", f"Router / AP ({brand})"
+
+    if dev_type == "iot":
+        if brand == "Espressif":
+            return "Perangkat IoT", "Perangkat IoT (ESP)"
+        if brand == "Raspberry Pi":
+            return "Mini PC / IoT", "Raspberry Pi"
+        if brand in _IOT_MODULE_BRANDS:
+            return "Smart TV / IoT", f"Smart TV / IoT ({brand})"
+        return "Perangkat IoT", f"Perangkat IoT ({brand})"
+
+    if brand == "LG" and "INNOTEK" in org_up:
+        return "Perangkat LG", "Perangkat LG (TV / Rumah)"
+    return hint or "Perangkat Wi-Fi", f"Perangkat Wi-Fi ({brand})"
 
 
 def normalise_vendor(org: str) -> tuple[str, str]:
@@ -1187,13 +1467,14 @@ def resolve_client_device(mac: str, ip: str | None = None) -> dict:
         org = lookup_oui_vendor(mac_norm)
         if org:
             oui_brand, oui_type = normalise_vendor(org)
+        inferred_type = _infer_type_from_hostname(real_host, oui_type)
         return {
             "brand": oui_brand or "Jaringan",
             "model_series": real_host,
             "device_name": real_host,
             "vendor": org or "Nama dari jaringan (DNS/NetBIOS)",
             "is_custom_name": True,
-            "device_type": oui_type,
+            "device_type": inferred_type,
             "is_randomized": is_locally_administered(mac_norm),
             "oui_prefix": ":".join(mac_norm.split(":")[:3]).replace(":", ""),
             "hostname_source": "network",
@@ -1208,19 +1489,11 @@ def resolve_client_device(mac: str, ip: str | None = None) -> dict:
     org = lookup_oui_vendor(mac_norm)
     if org:
         brand, dev_type = normalise_vendor(org)
-        series_map = {
-            "laptop": "PC / Laptop",
-            "mobile": "Smartphone",
-            "tablet": "Tablet",
-            "voip": "IP Phone",
-            "network": "Perangkat Jaringan",
-            "iot": "Perangkat IoT",
-        }
-        model_series = OUI_SERIES_HINTS.get(prefix) or series_map.get(dev_type, "Wi-Fi Device")
+        model_series, device_name = _build_familiar_ieee_label(brand, dev_type, prefix, org)
         return {
             "brand": brand,
             "model_series": model_series,
-            "device_name": f"{brand} {model_series}",
+            "device_name": device_name,
             "vendor": org,
             "is_custom_name": False,
             "device_type": dev_type,
@@ -1235,8 +1508,8 @@ def resolve_client_device(mac: str, ip: str | None = None) -> dict:
         return {
             "brand": "Privat",
             "model_series": "MAC Acak",
-            "device_name": f"Perangkat Privat ({mac_norm[-5:]})",
-            "vendor": "MAC diacak perangkat (Private Wi-Fi Address)",
+            "device_name": f"Perangkat Pribadi ({mac_norm[-5:]})",
+            "vendor": "MAC diacak (iOS / Android / Windows)",
             "is_custom_name": False,
             "device_type": "unknown",
             "is_randomized": True,
@@ -1272,13 +1545,12 @@ def resolve_client_device(mac: str, ip: str | None = None) -> dict:
             "oui_prefix": prefix.replace(":", ""),
         }
 
-    # 6. Truly unknown vendor: label as "Vendor Tidak Dikenal", never a bare
-    #    "Perangkat xx:xx" that looks like a brand.
+    # 6. Truly unknown vendor: label honestly as "Perangkat Lain"
     return {
         "brand": "Tidak Dikenal",
-        "model_series": "Vendor Belum Terdaftar IEEE",
-        "device_name": f"Vendor Tidak Dikenal ({mac_norm[-5:]})",
-        "vendor": "Tidak terdaftar di IEEE OUI",
+        "model_series": "Merk Belum Terdeteksi",
+        "device_name": f"Perangkat Lain ({mac_norm[-5:]})",
+        "vendor": "Kode pabrikan belum terdaftar di IEEE",
         "is_custom_name": False,
         "device_type": "unknown",
         "is_randomized": False,
@@ -2784,21 +3056,31 @@ def refresh_client_identities() -> int:
     try:
         conn = sqlite3.connect(str(NOC_DB_FILE))
         c = conn.cursor()
-        c.execute("SELECT mac, ip, device_name, brand, is_custom_name, is_randomized FROM client_presence")
+        c.execute(
+            "SELECT mac, ip, device_name, brand, model_series, device_type, vendor, is_custom_name, is_randomized "
+            "FROM client_presence"
+        )
         rows = c.fetchall()
         changed = 0
-        for mac, ip, old_name, old_brand, is_custom, _old_rnd in rows:
+        for mac, ip, old_name, old_brand, old_series, old_type, old_vendor, is_custom, _old_rnd in rows:
             info = resolve_client_device(mac, ip)
             if is_custom and old_name and not info.get("hostname_source"):
                 # Keep manual aliases untouched
                 continue
             new_rnd = 1 if info.get("is_randomized") else 0
-            if (info["device_name"], info.get("brand", "")) != (old_name, old_brand):
+            new_tuple = (
+                info["device_name"],
+                info.get("brand", ""),
+                info.get("model_series", ""),
+                info.get("device_type", "unknown"),
+                info.get("vendor", ""),
+            )
+            old_tuple = (old_name, old_brand, old_series, old_type, old_vendor)
+            if new_tuple != old_tuple:
                 c.execute(
                     """UPDATE client_presence SET device_name=?, brand=?, model_series=?,
                        device_type=?, vendor=?, is_randomized=? WHERE mac=?""",
-                    (info["device_name"], info.get("brand", ""), info.get("model_series", ""),
-                     info.get("device_type", "unknown"), info.get("vendor", ""), new_rnd, mac),
+                    (*new_tuple, new_rnd, mac),
                 )
                 changed += 1
             else:
@@ -3225,6 +3507,120 @@ def api_clients_locator_stats():
             }
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Database error: {e}")
+
+
+@app.get("/api/clients/daily-average")
+def api_clients_daily_average(
+    days: int = Query(14, ge=1, le=365),
+    force: bool = Query(False),
+):
+    """Rata-rata klien terhubung harian seluruh AP dari riwayat SQLite (daily_client_stats + hari berjalan)."""
+    now_ts = time.time()
+    with _DAILY_CLIENTS_CACHE_LOCK:
+        cached = _DAILY_CLIENTS_CACHE.get(days)
+        if not force and cached and (now_ts - cached["ts"]) < _DAILY_CLIENTS_TTL_SEC:
+            return cached["data"]
+
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+    today_start_ts = _local_day_start_ts(today_str)
+
+    with _DB_LOCK:
+        conn = None
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE), timeout=15.0)
+            synced = _sync_completed_daily_client_stats(conn)
+            if synced > 0:
+                conn.commit()
+
+            past_rows = conn.execute(
+                """
+                SELECT day, avg_clients, min_clients, max_clients, avg_2g, avg_5g, unique_macs, samples, avg_aps
+                FROM daily_client_stats
+                WHERE day < ?
+                ORDER BY day ASC
+                """,
+                (today_str,),
+            ).fetchall()
+
+            all_rows: list[dict] = [
+                {
+                    "day": str(r[0]),
+                    "avg_clients": float(r[1] or 0.0),
+                    "min_clients": int(r[2] or 0),
+                    "max_clients": int(r[3] or 0),
+                    "avg_2g": float(r[4] or 0.0),
+                    "avg_5g": float(r[5] or 0.0),
+                    "unique_macs": int(r[6] or 0),
+                    "samples": int(r[7] or 0),
+                    "avg_aps": float(r[8] or 0.0),
+                    "is_today": False,
+                }
+                for r in past_rows
+            ]
+
+            today_computed = _query_rf_daily_client_stats(conn, min_ts=today_start_ts)
+            for row in today_computed:
+                if row["day"] == today_str:
+                    row["is_today"] = True
+                    all_rows.append(row)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Database error: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    all_rows.sort(key=lambda r: r["day"])
+    days_available = len(all_rows)
+    series = all_rows[-days:] if days < len(all_rows) else all_rows
+
+    if series:
+        overall_avg = round(sum(r["avg_clients"] for r in series) / len(series), 1)
+        peak_row = max(series, key=lambda r: r["avg_clients"])
+        lowest_row = min(series, key=lambda r: r["avg_clients"])
+        latest_row = series[-1]
+        summary = {
+            "overall_avg_clients": overall_avg,
+            "peak_day": {
+                "day": peak_row["day"],
+                "avg_clients": peak_row["avg_clients"],
+                "max_clients": peak_row["max_clients"],
+            },
+            "lowest_day": {
+                "day": lowest_row["day"],
+                "avg_clients": lowest_row["avg_clients"],
+                "min_clients": lowest_row["min_clients"],
+            },
+            "latest_day": {
+                "day": latest_row["day"],
+                "avg_clients": latest_row["avg_clients"],
+                "max_clients": latest_row["max_clients"],
+                "is_today": latest_row["is_today"],
+            },
+            "total_days": len(series),
+        }
+    else:
+        summary = {
+            "overall_avg_clients": 0.0,
+            "peak_day": None,
+            "lowest_day": None,
+            "latest_day": None,
+            "total_days": 0,
+        }
+
+    result = {
+        "status": "ok",
+        "days_requested": days,
+        "days_available": days_available,
+        "series": series,
+        "summary": summary,
+        "generated_at": time.time(),
+    }
+    with _DAILY_CLIENTS_CACHE_LOCK:
+        _DAILY_CLIENTS_CACHE[days] = {"ts": time.time(), "data": result}
+    return result
 
 
 @app.get("/api/clients/locator/{mac}/trail")
@@ -4068,30 +4464,312 @@ def call_agy_chat(
         return None, f"{type(e).__name__}: {e}"
 
 
-def call_omniroute_chat(system_prompt: str, user_message: str, model: str | None = None) -> tuple[str | None, str, str]:
+_CLAUDE_AUTH_CACHE: dict = {"ts": 0.0, "checked": False, "logged_in": False}
+_CLAUDE_AUTH_LOCK = threading.Lock()
+_CLAUDE_AUTH_TTL_SEC = 60.0
+_CLAUDE_BIN_CACHE: dict = {"ts": 0.0, "checked": False, "path": None}
+_CLAUDE_BIN_TTL_SEC = 300.0
+
+
+def _parse_semver_tuple(text: str) -> tuple[int, ...]:
+    """Ekstrak versi semver pertama (mis. 2.1.355) menjadi tuple integer."""
+    m = re.search(r"(\d+(?:\.\d+)+)", text or "")
+    if not m:
+        return (0,)
+    try:
+        return tuple(int(p) for p in m.group(1).split("."))
+    except ValueError:
+        return (0,)
+
+
+def _probe_claude_version(bin_path: str) -> tuple[int, ...]:
+    """Deteksi versi binary Claude Code (utamakan fast-path dari nama folder claude-code/<ver>)."""
+    parts = Path(bin_path).parts
+    for idx, part in enumerate(parts):
+        if part.lower() == "claude-code" and idx + 1 < len(parts):
+            ver = _parse_semver_tuple(parts[idx + 1])
+            if ver != (0,):
+                return ver
+    try:
+        proc = subprocess.run(
+            [bin_path, "--version"],
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            **_subprocess_no_window_kwargs(),
+        )
+        if proc.returncode == 0:
+            return _parse_semver_tuple(proc.stdout or "")
+    except Exception:
+        pass
+    return (0,)
+
+
+def _find_claude_cli(force: bool = False) -> str | None:
+    """Cari binary Claude Code CLI (`claude`) versi terbaru di sistem."""
+    env_bin = (os.getenv("CLAUDE_BIN") or "").strip()
+    if env_bin and Path(env_bin).exists():
+        return env_bin
+
+    now = time.time()
+    with _CLAUDE_AUTH_LOCK:
+        cached_path = _CLAUDE_BIN_CACHE["path"]
+        if (
+            not force
+            and _CLAUDE_BIN_CACHE["checked"]
+            and (now - _CLAUDE_BIN_CACHE["ts"]) < _CLAUDE_BIN_TTL_SEC
+            and (cached_path is None or Path(cached_path).exists())
+        ):
+            return cached_path
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add_candidate(p: Path | str | None):
+        if not p:
+            return
+        path_obj = Path(p)
+        if not path_obj.exists():
+            return
+        try:
+            key = str(path_obj.resolve()).lower()
+        except Exception:
+            key = str(path_obj).lower()
+        if key not in seen:
+            seen.add(key)
+            candidates.append(str(path_obj))
+
+    claude_data_root = Path.home() / "AppData" / "Local" / "Claude-Data"
+    if claude_data_root.exists():
+        for pattern in ("*/claude-code/*/*/claude.exe", "*/claude-code/*/claude.exe"):
+            for match in claude_data_root.glob(pattern):
+                _add_candidate(match)
+
+    _add_candidate(shutil.which("claude"))
+    for fallback in (
+        Path.home() / ".local" / "bin" / "claude.exe",
+        Path.home() / ".local" / "bin" / "claude",
+        Path.home() / "AppData" / "Roaming" / "npm" / "claude.cmd",
+        Path.home() / "AppData" / "Local" / "Programs" / "claude" / "claude.exe",
+    ):
+        _add_candidate(fallback)
+
+    best_path: str | None = None
+    if candidates:
+        ranked = []
+        for cand in candidates:
+            try:
+                mtime = Path(cand).stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            ranked.append((_probe_claude_version(cand), mtime, cand))
+        ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        best_path = ranked[0][2]
+
+    with _CLAUDE_AUTH_LOCK:
+        _CLAUDE_BIN_CACHE.update({"ts": time.time(), "checked": True, "path": best_path})
+    return best_path
+
+
+def _is_claude_cli_logged_in(claude_bin: str | None = None, force: bool = False) -> bool:
+    """Cek status login Claude Code CLI via `claude auth status` (cached 60 detik)."""
+    now = time.time()
+    with _CLAUDE_AUTH_LOCK:
+        if not force and _CLAUDE_AUTH_CACHE["checked"] and (now - _CLAUDE_AUTH_CACHE["ts"]) < _CLAUDE_AUTH_TTL_SEC:
+            return bool(_CLAUDE_AUTH_CACHE["logged_in"])
+
+    bin_path = claude_bin or _find_claude_cli()
+    if not bin_path:
+        with _CLAUDE_AUTH_LOCK:
+            _CLAUDE_AUTH_CACHE.update({"ts": time.time(), "checked": True, "logged_in": False})
+        return False
+
+    logged_in = False
+    try:
+        proc = subprocess.run(
+            [bin_path, "auth", "status"],
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            **_subprocess_no_window_kwargs(),
+        )
+        raw_out = (proc.stdout or "").strip()
+        if raw_out:
+            data = json.loads(raw_out)
+            logged_in = bool(data.get("loggedIn"))
+    except Exception:
+        logged_in = False
+
+    with _CLAUDE_AUTH_LOCK:
+        _CLAUDE_AUTH_CACHE.update({"ts": time.time(), "checked": True, "logged_in": logged_in})
+    return logged_in
+
+
+def list_claude_code_models() -> list[dict]:
+    """Daftar model Claude Code lokal jika binary `claude` terpasang."""
+    if not _find_claude_cli():
+        return []
+    return [
+        {
+            "id": "claude-code/claude-opus-5-6",
+            "raw_id": "claude-opus-5-6",
+            "effort": None,
+            "name": "Opus 5.6",
+            "desc": "Claude Code lokal · Model Claude Opus 5.6 untuk analisis mendalam & RRM",
+        },
+        {
+            "id": "claude-code/claude-opus-5-6-high",
+            "raw_id": "claude-opus-5-6",
+            "effort": "high",
+            "name": "Opus 5.6 (High)",
+            "desc": "Claude Code lokal · Claude Opus 5.6 effort tinggi untuk troubleshooting & RRM kompleks",
+        },
+    ]
+
+
+def _parse_claude_code_model(model_name: str) -> tuple[str, str | None]:
+    """Ubah ID `claude-code/<model>` menjadi `(cli_model, effort)`."""
+    raw = model_name.split("/", 1)[1].strip() if model_name.lower().startswith("claude-code/") else model_name.strip()
+    if not raw:
+        return "claude-opus-5-6", None
+    parts = raw.rsplit("-", 1)
+    if len(parts) == 2:
+        base, effort = parts[0], parts[1].lower()
+        if effort in {"low", "medium", "high", "xhigh", "max"} and (
+            base.lower() in {"opus", "sonnet", "haiku"} or base.lower().startswith("claude-")
+        ):
+            return base, effort
+    return raw, None
+
+
+def call_claude_code_chat(
+    system_prompt: str,
+    user_message: str,
+    model_name: str,
+    timeout_sec: int = 90,
+) -> tuple[str | None, str | None]:
+    """Panggil model Claude Code lokal lewat `claude -p` secara non-interaktif via stdin."""
+    claude_bin = _find_claude_cli()
+    if not claude_bin:
+        return None, "Claude Code CLI (claude) tidak ditemukan di sistem"
+
+    cli_model, effort = _parse_claude_code_model(model_name)
+    full_system_prompt = (
+        "INSTRUKSI EKSEKUSI: Jawab langsung sebagai teks murni (tanpa memanggil tool, "
+        "tanpa membaca/mengedit file, dan tanpa menjalankan perintah terminal).\n\n"
+        f"{system_prompt}"
+    )
+
+    cmd = [
+        claude_bin,
+        "-p",
+        "--model", cli_model,
+        "--output-format", "text",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--strict-mcp-config",
+        "--tools=",
+    ]
+    if effort:
+        cmd.extend(["--effort", effort])
+
+    if len(full_system_prompt) <= 12000:
+        cmd.extend(["--system-prompt", full_system_prompt])
+        stdin_payload = user_message
+    else:
+        stdin_payload = f"[SYSTEM]\n{full_system_prompt}\n\n[USER]\n{user_message}"
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=stdin_payload,
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec + 15,
+            **_subprocess_no_window_kwargs(),
+        )
+        out = (proc.stdout or "").strip()
+        if proc.returncode == 0 and out:
+            return out, None
+        err = (proc.stderr or "").strip() or out or f"exit code {proc.returncode}"
+        err_low = err.lower()
+        if "not logged in" in err_low or "/login" in err_low:
+            with _CLAUDE_AUTH_LOCK:
+                _CLAUDE_AUTH_CACHE.update({"ts": time.time(), "checked": True, "logged_in": False})
+            return None, f'Claude Code CLI belum login — jalankan \'"{claude_bin}" auth login\' di terminal.'
+        return None, err[:300]
+    except subprocess.TimeoutExpired:
+        return None, f"timeout setelah {timeout_sec}s"
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
+def call_omniroute_chat(
+    system_prompt: str,
+    user_message: str,
+    model: str | None = None,
+    history: list[dict] | None = None,
+    max_tokens: int | None = None,
+) -> tuple[str | None, str, str]:
     cfg = load_ai_config()
     model_name = (model or cfg.get("model") or "auto/best-chat").strip()
+
+    clean_history: list[dict] = []
+    if history:
+        for h in history[-10:]:
+            role = (h.get("role") or "").strip().lower()
+            content = str(h.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                clean_history.append({"role": role, "content": content[:2500]})
+
+    def _with_history_text(latest_msg: str) -> str:
+        if not clean_history:
+            return latest_msg
+        lines = ["Riwayat percakapan sebelumnya:"]
+        for h in clean_history:
+            who = "User" if h["role"] == "user" else "AI"
+            lines.append(f"{who}: {h['content']}")
+        lines.append(f"\nPertanyaan terbaru User:\n{latest_msg}")
+        return "\n".join(lines)
 
     # Jalur resmi Antigravity CLI untuk model dengan prefix agy/
     if model_name.lower().startswith("agy/"):
         raw_model = model_name.split("/", 1)[1].strip()
-        content, err = call_agy_chat(system_prompt, user_message, model_name, timeout_sec=75)
+        content, err = call_agy_chat(system_prompt, _with_history_text(user_message), model_name, timeout_sec=90)
         if content:
             return content, f"Antigravity ({raw_model})", model_name
         print(f"[AI] Antigravity CLI failed ({model_name}): {err}")
         return None, "Local Expert Fallback", model_name
 
+    # Jalur resmi Claude Code CLI untuk model dengan prefix claude-code/
+    if model_name.lower().startswith("claude-code/"):
+        raw_model = model_name.split("/", 1)[1].strip() or "claude-opus-5-6"
+        content, err = call_claude_code_chat(system_prompt, _with_history_text(user_message), model_name, timeout_sec=105)
+        if content:
+            return content, f"Claude Code ({raw_model})", model_name
+        print(f"[AI] Claude Code CLI failed ({model_name}): {err}")
+        return None, "Local Expert Fallback", model_name
+
     base_url = cfg.get("base_url", "https://api.example.com/v1").rstrip("/")
     api_key = cfg.get("api_key") or DEFAULT_AI_CONFIG["api_key"]
     endpoint = f"{base_url}/chat/completions"
+    messages_payload = [{"role": "system", "content": system_prompt}]
+    messages_payload.extend(clean_history)
+    messages_payload.append({"role": "user", "content": user_message})
     payload = {
         "model": model_name,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_message}
-        ],
-        "max_tokens": cfg.get("max_tokens", 750),
-        "temperature": cfg.get("temperature", 0.4)
+        "messages": messages_payload,
+        "max_tokens": int(max_tokens or cfg.get("max_tokens", 750)),
+        "temperature": cfg.get("temperature", 0.4),
     }
     max_attempts = 2
     last_err = None
@@ -4106,7 +4784,7 @@ def call_omniroute_chat(system_prompt: str, user_message: str, model: str | None
                 },
                 data=json.dumps(payload).encode("utf-8")
             )
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 content = data["choices"][0]["message"]["content"]
                 if content and content.strip():
@@ -4134,6 +4812,8 @@ def api_ai_models():
 
     agy_models = list_agy_models()
     agy_by_raw = {m["raw_id"]: m for m in agy_models}
+    claude_models = list_claude_code_models()
+    claude_logged_in = _is_claude_cli_logged_in() if claude_models else False
 
     popular_presets = []
     # Prioritaskan preset resmi Antigravity Gemini yang benar-benar tersedia di akun agy lokal
@@ -4146,6 +4826,14 @@ def api_ai_models():
         if raw_id in agy_by_raw:
             m = agy_by_raw[raw_id]
             popular_presets.append({"id": m["id"], "name": f"Antigravity · {m['name']}", "desc": desc})
+
+    for cm in claude_models:
+        desc = cm["desc"] if claude_logged_in else f"{cm['desc']} (perlu login: claude auth login)"
+        popular_presets.append({
+            "id": cm["id"],
+            "name": f"Claude Code · {cm['name']}",
+            "desc": desc,
+        })
 
     popular_presets.extend([
         {"id": "MiMo", "name": "MiMo (Default Lokal)", "desc": "Model cepat & hemat via OmniRoute untuk konsultasi harian NOC"},
@@ -4172,8 +4860,10 @@ def api_ai_models():
     except Exception as e:
         print(f"[AI] Failed fetching upstream models list: {e}")
 
+    claude_ids = [m["id"] for m in claude_models]
     agy_ids = [m["id"] for m in agy_models]
-    combined_models = agy_ids + [m for m in upstream_models if m not in agy_ids]
+    local_ids = claude_ids + agy_ids
+    combined_models = local_ids + [m for m in upstream_models if m not in local_ids]
 
     return {
         "status": "ok",
@@ -4181,6 +4871,8 @@ def api_ai_models():
         "popular_presets": popular_presets,
         "available_models": combined_models if combined_models else [p["id"] for p in popular_presets],
         "antigravity_cli_available": bool(agy_models),
+        "claude_code_cli_available": bool(claude_models),
+        "claude_code_logged_in": claude_logged_in,
     }
 
 @app.get("/api/ai/config")
@@ -4317,6 +5009,771 @@ Instruksi Analisis:
 Gunakan menu AI Optimizer di samping untuk menerapkan rekomendasi otomatis (Lebar Pita 80MHz, FastTrack, Flush DNS, Kick Sinyal Lemah) hanya dengan 1 kali klik!"""
     
     return {"reply": reply, "timestamp": time.strftime("%H:%M:%S"), "engine": engine, "model": used_model}
+
+
+# ==============================================================================
+# AI FLEET AUDIT & MULTI-AP CHAT (SCAN SEMUA AP: SSID, PASSWORD, VLAN, RADIO)
+# ==============================================================================
+_FLEET_AUDIT_LOCK = threading.Lock()
+_FLEET_AUDIT_CACHE: dict | None = None
+_FLEET_AUDIT_STALE_SEC = 900  # 15 menit
+
+
+class FleetAuditScanReq(BaseModel):
+    device_ids: list[str] | None = None
+
+
+class FleetAiChatReq(BaseModel):
+    message: str
+    model: str | None = None
+    history: list[dict] = Field(default_factory=list)
+    auto_scan: bool = True
+    force_scan: bool = False
+
+
+def _audit_single_ap(d: dict) -> dict:
+    did = d["id"]
+    dname = d.get("name") or did
+    host = d.get("host") or ""
+    group = d.get("group") or "Default"
+    base_entry = {
+        "device_id": did,
+        "device_name": dname,
+        "host": host,
+        "group": group,
+        "online": False,
+        "error": None,
+        "identity": "",
+        "board": "",
+        "version": "",
+        "uptime": "",
+        "cpu_load": 0,
+        "free_mem_mb": 0,
+        "free_hdd_kb": 0,
+        "wireless": [],
+        "security_profiles_count": 0,
+        "insecure_services": [],
+        "dns_remote_requests": False,
+        "has_min_rssi": False,
+        "issues": [],
+        "critical_count": 0,
+        "warning_count": 0,
+        "info_count": 0,
+        "has_ssid_issue": False,
+        "has_password_issue": False,
+        "has_vlan_issue": False,
+        "has_radio_issue": False,
+        "has_security_issue": False,
+    }
+    try:
+        with get_device_lock(host), MT(d, timeout=4.0) as mt:
+            res_rows = _safe(lambda: mt.resource("/system/resource").get(), [], "audit_res")
+            ident_rows = _safe(lambda: mt.resource("/system/identity").get(), [], "audit_ident")
+            wls = mt.resource("/interface/wireless").get()
+            secs = mt.resource("/interface/wireless/security-profiles").get()
+            bridge_ports = _safe(lambda: mt.resource("/interface/bridge/port").get(), [], "audit_bp")
+            services = _safe(lambda: mt.resource("/ip/service").get(), [], "audit_svc")
+            dns_rows = _safe(lambda: mt.resource("/ip/dns").get(), [], "audit_dns")
+            acl_rows = _safe(lambda: mt.resource("/interface/wireless/access-list").get(), [], "audit_acl")
+
+        res = res_rows[0] if res_rows else {}
+        identity = (ident_rows[0].get("name") if ident_rows else "") or dname
+        base_entry.update({
+            "online": True,
+            "identity": identity,
+            "board": res.get("board-name", ""),
+            "version": res.get("version", ""),
+            "uptime": res.get("uptime", ""),
+            "cpu_load": int(str(res.get("cpu-load", "0")).strip() or "0"),
+            "free_mem_mb": int(res.get("free-memory", 0) or 0) // (1024 * 1024),
+            "free_hdd_kb": int(res.get("free-hdd-space", 0) or 0) // 1024,
+            "security_profiles_count": len(secs),
+        })
+
+        # Peta security profile -> status password aman (tanpa pernah menyimpan password mentah!)
+        sec_info_by_name: dict[str, dict] = {}
+        for s in secs:
+            sname = (s.get("name") or "").strip()
+            if not sname:
+                continue
+            mode = (s.get("mode") or "none").strip().lower()
+            auth_types = (s.get("authentication-types") or "").strip().lower()
+            uc = (s.get("unicast-ciphers") or "").strip().lower()
+            gc = (s.get("group-ciphers") or "").strip().lower()
+            wpa2_key = str(s.get("wpa2-pre-shared-key") or "")
+            wpa_key = str(s.get("wpa-pre-shared-key") or "")
+            eff_key = wpa2_key or wpa_key
+            pwd_set = (mode != "none") and bool(eff_key)
+            pwd_broken = (mode != "none") and not bool(eff_key)
+            pwd_hash = hashlib.sha256(eff_key.encode("utf-8")).hexdigest()[:6].upper() if eff_key else ""
+            uses_legacy = bool(
+                pwd_set and (
+                    "tkip" in uc
+                    or "tkip" in gc
+                    or auth_types == "wpa-psk"
+                    or ("wpa-psk" in auth_types and "wpa2-psk" in auth_types)
+                )
+            )
+            sec_info_by_name[sname] = {
+                "mode": mode,
+                "auth_types": auth_types,
+                "password_set": pwd_set,
+                "password_broken": pwd_broken,
+                "password_len": len(eff_key),
+                "password_hash": pwd_hash,
+                "uses_legacy_crypto": uses_legacy,
+            }
+
+        bridged_ifaces = {
+            (bp.get("interface") or "").strip()
+            for bp in bridge_ports
+            if str(bp.get("disabled") or "").lower() != "true"
+        }
+        master_band_by_name = {
+            (w.get("name") or "").strip(): _band_of(w)
+            for w in wls
+            if not w.get("master-interface") or w.get("master-interface") == "none"
+        }
+
+        wireless_list = []
+        for w in wls:
+            wname = (w.get("name") or "").strip()
+            m_iface = (w.get("master-interface") or "").strip()
+            is_master = (not m_iface) or (m_iface == "none")
+            band = _band_of(w) if is_master else (master_band_by_name.get(m_iface) or _band_of(w))
+            ssid = (w.get("ssid") or "").strip()
+            disabled = str(w.get("disabled") or "").lower() == "true"
+            hide_ssid = str(w.get("hide-ssid") or "").lower() == "true"
+            prof_name = (w.get("security-profile") or "default").strip() or "default"
+            pinfo = sec_info_by_name.get(prof_name, {
+                "mode": "none",
+                "auth_types": "",
+                "password_set": False,
+                "password_broken": False,
+                "password_len": 0,
+                "password_hash": "",
+                "uses_legacy_crypto": False,
+            })
+            vlan_mode = (w.get("vlan-mode") or "no-tag").strip() or "no-tag"
+            vlan_id = str(w.get("vlan-id") or "").strip()
+            vlan_key = f"VLAN {vlan_id}" if (vlan_mode == "use-tag" and vlan_id and vlan_id != "1") else "Untagged"
+
+            wireless_list.append({
+                "name": wname,
+                "is_master": is_master,
+                "master_interface": "" if is_master else m_iface,
+                "band": band or "?",
+                "ssid": ssid,
+                "disabled": disabled,
+                "hide_ssid": hide_ssid,
+                "frequency": str(w.get("frequency") or "auto"),
+                "channel_width": str(w.get("channel-width") or ""),
+                "tx_power": str(w.get("tx-power") or ""),
+                "country": str(w.get("country") or "").strip(),
+                "frequency_mode": str(w.get("frequency-mode") or "").strip(),
+                "vlan_mode": vlan_mode,
+                "vlan_id": vlan_id,
+                "vlan_label": vlan_key,
+                "security_profile": prof_name,
+                "security_mode": pinfo["mode"],
+                "password_set": pinfo["password_set"],
+                "password_broken": pinfo["password_broken"],
+                "password_len": pinfo["password_len"],
+                "password_hash": pinfo["password_hash"],
+                "uses_legacy_crypto": pinfo["uses_legacy_crypto"],
+                "in_bridge": wname in bridged_ifaces if bridged_ifaces else True,
+            })
+
+        base_entry["wireless"] = wireless_list
+        base_entry["insecure_services"] = sorted({
+            (s.get("name") or "").strip()
+            for s in services
+            if (s.get("name") or "").strip() in ("telnet", "ftp", "www")
+            and str(s.get("disabled") or "").lower() != "true"
+        })
+        dns_info = dns_rows[0] if dns_rows else {}
+        base_entry["dns_remote_requests"] = str(dns_info.get("allow-remote-requests") or "").lower() == "true"
+        base_entry["has_min_rssi"] = any(
+            "min-rssi" in str(a.get("comment") or "").lower()
+            for a in acl_rows
+        )
+        return base_entry
+    except Exception as e:
+        base_entry["error"] = f"{type(e).__name__}: {e}"
+        base_entry["issues"].append({
+            "severity": "critical",
+            "category": "offline",
+            "message": f"AP tidak dapat diakses: {e}",
+        })
+        base_entry["critical_count"] = 1
+        return base_entry
+
+
+def run_fleet_audit(device_ids: list[str] | None = None) -> dict:
+    """Scan paralel semua AP dan analisis kelengkapan SSID, password, VLAN, radio, bridge & keamanan."""
+    t0 = time.time()
+    all_devs = load_devices()
+    if device_ids:
+        want = set(device_ids)
+        targets = [d for d in all_devs if d["id"] in want]
+    else:
+        targets = all_devs
+
+    results: list[dict] = []
+    if targets:
+        with ThreadPoolExecutor(max_workers=min(16, max(1, len(targets)))) as ex:
+            results = list(ex.map(_audit_single_ap, targets))
+
+    online_devs = [r for r in results if r["online"]]
+    online_count = len(online_devs)
+
+    # 1. Hitung baseline SSID & password mayoritas dari seluruh AP yang online
+    ssid_stats: dict[str, dict] = {}
+    for ap in online_devs:
+        per_ap_seen: set[str] = set()
+        per_ap_enabled: set[str] = set()
+        per_ap_2g: set[str] = set()
+        per_ap_5g: set[str] = set()
+        for w in ap["wireless"]:
+            ssid = w["ssid"]
+            if not ssid:
+                continue
+            st = ssid_stats.setdefault(ssid, {
+                "ssid": ssid,
+                "ap_ids": set(),
+                "enabled_ap_ids": set(),
+                "band_2g_ap_ids": set(),
+                "band_5g_ap_ids": set(),
+                "pwd_set_ifaces": 0,
+                "open_ifaces": 0,
+                "hash_counts": {},
+                "hash_aps": {},
+                "vlan_counts": {},
+                "total_ifaces": 0,
+                "master_ifaces": 0,
+            })
+            st["total_ifaces"] += 1
+            if w["is_master"]:
+                st["master_ifaces"] += 1
+            if ssid not in per_ap_seen:
+                st["ap_ids"].add(ap["device_id"])
+                per_ap_seen.add(ssid)
+            if not w["disabled"] and ssid not in per_ap_enabled:
+                st["enabled_ap_ids"].add(ap["device_id"])
+                per_ap_enabled.add(ssid)
+            if w["band"] == "2g" and not w["disabled"] and ssid not in per_ap_2g:
+                st["band_2g_ap_ids"].add(ap["device_id"])
+                per_ap_2g.add(ssid)
+            if w["band"] == "5g" and not w["disabled"] and ssid not in per_ap_5g:
+                st["band_5g_ap_ids"].add(ap["device_id"])
+                per_ap_5g.add(ssid)
+            if w["password_set"]:
+                st["pwd_set_ifaces"] += 1
+                h = w["password_hash"]
+                if h:
+                    st["hash_counts"][h] = st["hash_counts"].get(h, 0) + 1
+                    st["hash_aps"].setdefault(h, set()).add(ap["device_name"])
+            else:
+                st["open_ifaces"] += 1
+            vl = w["vlan_label"]
+            st["vlan_counts"][vl] = st["vlan_counts"].get(vl, 0) + 1
+
+    std_threshold = max(2, int(online_count * 0.30)) if online_count >= 3 else 1
+    ssid_baselines: list[dict] = []
+    std_by_name: dict[str, dict] = {}
+
+    for ssid, st in ssid_stats.items():
+        ap_cnt = len(st["ap_ids"])
+        is_std = ap_cnt >= std_threshold
+        expected_pwd = st["pwd_set_ifaces"] >= st["open_ifaces"] and st["pwd_set_ifaces"] > 0
+        maj_hash = ""
+        if expected_pwd and st["hash_counts"]:
+            maj_hash = max(st["hash_counts"].items(), key=lambda kv: kv[1])[0]
+        maj_vlan = max(st["vlan_counts"].items(), key=lambda kv: kv[1])[0] if st["vlan_counts"] else "Untagged"
+        expected_dual_band = (
+            len(st["band_2g_ap_ids"]) >= max(1, int(ap_cnt * 0.5))
+            and len(st["band_5g_ap_ids"]) >= max(1, int(ap_cnt * 0.5))
+        )
+        hash_variants = [
+            {"hash": h, "ap_count": len(aps), "sample_aps": sorted(aps)[:6]}
+            for h, aps in sorted(st["hash_aps"].items(), key=lambda kv: -len(kv[1]))
+        ]
+        b_item = {
+            "ssid": ssid,
+            "is_standard": is_std,
+            "ap_count": ap_cnt,
+            "missing_ap_count": max(0, online_count - ap_cnt) if is_std else 0,
+            "enabled_ap_count": len(st["enabled_ap_ids"]),
+            "band_2g_ap_count": len(st["band_2g_ap_ids"]),
+            "band_5g_ap_count": len(st["band_5g_ap_ids"]),
+            "expected_dual_band": expected_dual_band,
+            "expected_password_set": expected_pwd,
+            "pwd_set_ifaces": st["pwd_set_ifaces"],
+            "open_ifaces": st["open_ifaces"],
+            "majority_password_hash": maj_hash,
+            "password_hash_variants": hash_variants,
+            "majority_vlan": maj_vlan,
+            "is_master_ssid": st["master_ifaces"] > 0,
+        }
+        ssid_baselines.append(b_item)
+        if is_std:
+            std_by_name[ssid] = b_item
+
+    ssid_baselines.sort(key=lambda x: (not x["is_standard"], -x["ap_count"], x["ssid"].lower()))
+
+    # 2. Evaluasi kekurangan konfigurasi tiap AP
+    for ap in online_devs:
+        issues: list[dict] = []
+
+        def _add(sev: str, cat: str, msg: str):
+            issues.append({"severity": sev, "category": cat, "message": msg})
+
+        wls = ap["wireless"]
+        if not wls:
+            _add("critical", "radio", "Tidak ada interface wireless terdeteksi di AP ini")
+
+        master_bands = {w["band"] for w in wls if w["is_master"] and w["band"] in ("2g", "5g")}
+        by_ssid: dict[str, list[dict]] = {}
+        for w in wls:
+            if not w["ssid"] and not w["disabled"]:
+                _add("critical", "ssid", f"Radio {w['name']} ({w['band']}) aktif tapi nama SSID masih kosong")
+            if w["password_broken"] and not w["disabled"]:
+                _add(
+                    "critical",
+                    "password",
+                    f"SSID '{w['ssid'] or w['name']}' ({w['name']}) profile '{w['security_profile']}' memakai dynamic-keys tapi password masih kosong",
+                )
+            if w["ssid"]:
+                by_ssid.setdefault(w["ssid"], []).append(w)
+
+        # Cek tiap SSID standar
+        for std_name, base in std_by_name.items():
+            matched = by_ssid.get(std_name, [])
+            if not matched:
+                _add("critical", "ssid", f"SSID standar '{std_name}' belum terpasang di AP ini")
+                continue
+
+            enabled_w = [w for w in matched if not w["disabled"]]
+            if not enabled_w:
+                _add("warning", "radio", f"SSID '{std_name}' ada tetapi semua radionya dalam keadaan nonaktif (disabled)")
+                continue
+
+            # Cek status password terhadap standar mayoritas
+            if base["expected_password_set"]:
+                no_pwd = [w for w in enabled_w if not w["password_set"]]
+                for w in no_pwd:
+                    _add(
+                        "critical",
+                        "password",
+                        f"SSID '{std_name}' ({w['name']}/{w['band']}) BELUM ada password (masih Open, profile '{w['security_profile']}')",
+                    )
+                if base["majority_password_hash"]:
+                    diff_pwd = [
+                        w for w in enabled_w
+                        if w["password_set"] and w["password_hash"] != base["majority_password_hash"]
+                    ]
+                    for w in diff_pwd:
+                        _add(
+                            "warning",
+                            "password",
+                            f"Password SSID '{std_name}' ({w['name']}) berbeda dari mayoritas AP (hash #{w['password_hash']} vs mayoritas #{base['majority_password_hash']})",
+                        )
+            else:
+                # Mayoritas open (misal Free RSU), beri info jika AP ini justru ber-password
+                has_pwd = [w for w in enabled_w if w["password_set"]]
+                for w in has_pwd:
+                    _add(
+                        "info",
+                        "password",
+                        f"SSID '{std_name}' ({w['name']}) memakai password (#{w['password_hash']}) padahal mayoritas AP tanpa password (Open)",
+                    )
+
+            # Cek kelengkapan dual-band (hanya jika hardware AP memang punya kedua band)
+            if base["expected_dual_band"] and {"2g", "5g"}.issubset(master_bands):
+                have_bands = {w["band"] for w in enabled_w if w["band"] in ("2g", "5g")}
+                for req_b in ("2g", "5g"):
+                    if req_b not in have_bands:
+                        lbl = "2.4 GHz" if req_b == "2g" else "5 GHz"
+                        _add("warning", "ssid", f"SSID '{std_name}' belum aktif di band {lbl}")
+
+            # Cek kesesuaian VLAN terhadap mayoritas
+            if base["majority_vlan"]:
+                for w in enabled_w:
+                    if w["vlan_label"] != base["majority_vlan"]:
+                        _add(
+                            "warning",
+                            "vlan",
+                            f"VLAN SSID '{std_name}' ({w['name']}) adalah {w['vlan_label']}, berbeda dari mayoritas ({base['majority_vlan']})",
+                        )
+
+        # Cek SSID non-standar (typo / sisa lama / tamu tak resmi)
+        for s_name, s_wls in by_ssid.items():
+            if s_name in std_by_name:
+                continue
+            en_s = [w for w in s_wls if not w["disabled"]]
+            if not en_s:
+                continue
+            open_s = [w for w in en_s if not w["password_set"]]
+            if open_s:
+                _add(
+                    "warning",
+                    "password",
+                    f"SSID non-standar '{s_name}' ({', '.join(w['name'] for w in open_s)}) aktif TANPA password (Open)",
+                )
+            else:
+                hashes = sorted({w["password_hash"] for w in en_s if w["password_hash"]})
+                _add(
+                    "info",
+                    "ssid",
+                    f"SSID non-standar '{s_name}' aktif di {', '.join(w['name'] for w in en_s)} (password terset #{','.join(hashes)})",
+                )
+
+        # Cek bridge, radio mati, country, enkripsi legacy, service, DNS, storage
+        any_bridged = any(w["in_bridge"] for w in wls)
+        legacy_profs_reported: set[str] = set()
+        for w in wls:
+            if w["is_master"] and w["disabled"]:
+                _add("warning", "radio", f"Radio master {w['name']} ({w['band']}) nonaktif (disabled)")
+            if not w["disabled"] and any_bridged and not w["in_bridge"]:
+                _add("warning", "bridge", f"Interface {w['name']} ('{w['ssid']}') belum masuk bridge port (klien bisa gagal dapat IP)")
+            if w["is_master"] and not w["disabled"]:
+                if (w["frequency"] or "").lower() == "auto":
+                    _add("info", "radio", f"Frekuensi {w['name']} ({w['band']}) masih 'auto'")
+                if w["country"] and w["country"].lower() != "indonesia":
+                    _add("info", "radio", f"Country {w['name']} = '{w['country']}' (disarankan 'indonesia')")
+            if not w["disabled"] and w["uses_legacy_crypto"] and w["security_profile"] not in legacy_profs_reported:
+                legacy_profs_reported.add(w["security_profile"])
+                _add("info", "security", f"Profile '{w['security_profile']}' masih mengizinkan WPA1/TKIP (disarankan WPA2 AES-CCM)")
+
+        if ap["insecure_services"]:
+            _add("info", "security", f"Service plaintext aktif (saran hardening): {', '.join(ap['insecure_services'])}")
+        if ap["dns_remote_requests"]:
+            _add("warning", "security", "DNS allow-remote-requests aktif (rawan disalahgunakan)")
+        if 0 < ap["free_hdd_kb"] < 700:
+            _add("warning", "system", f"Sisa ruang penyimpanan flash kritis ({ap['free_hdd_kb']} KB)")
+        elif 700 <= ap["free_hdd_kb"] < 1500:
+            _add("info", "system", f"Sisa ruang penyimpanan flash terbatas ({ap['free_hdd_kb']} KB)")
+
+        ap["issues"] = issues
+        ap["critical_count"] = sum(1 for i in issues if i["severity"] == "critical")
+        ap["warning_count"] = sum(1 for i in issues if i["severity"] == "warning")
+        ap["info_count"] = sum(1 for i in issues if i["severity"] == "info")
+        ap["has_ssid_issue"] = any(i["category"] == "ssid" and i["severity"] in ("critical", "warning") for i in issues)
+        ap["has_password_issue"] = any(i["category"] == "password" and i["severity"] in ("critical", "warning") for i in issues)
+        ap["has_vlan_issue"] = any(i["category"] == "vlan" and i["severity"] in ("critical", "warning") for i in issues)
+        ap["has_radio_issue"] = any(i["category"] in ("radio", "bridge") and i["severity"] in ("critical", "warning") for i in issues)
+        ap["has_security_issue"] = any(i["category"] in ("security", "system") and i["severity"] in ("critical", "warning") for i in issues)
+
+    # Urutkan AP: yang bermasalah kritis/warning di atas
+    results.sort(key=lambda r: (
+        -r["critical_count"],
+        -r["warning_count"],
+        -r["info_count"],
+        r["device_name"].lower(),
+    ))
+
+    offline_aps = [r for r in results if not r["online"]]
+    aps_with_critical_or_warn = [r for r in online_devs if r["critical_count"] > 0 or r["warning_count"] > 0]
+    clean_aps = [r for r in online_devs if r["critical_count"] == 0 and r["warning_count"] == 0]
+    ssid_issue_aps = [r for r in online_devs if r["has_ssid_issue"]]
+    pwd_issue_aps = [r for r in online_devs if r["has_password_issue"]]
+    pwd_missing_aps = [
+        r for r in online_devs
+        if any(i["category"] == "password" and i["severity"] == "critical" for i in r["issues"])
+    ]
+    pwd_mismatch_aps = [
+        r for r in online_devs
+        if any(i["category"] == "password" and "berbeda dari mayoritas" in i["message"] for i in r["issues"])
+    ]
+    vlan_issue_aps = [r for r in online_devs if r["has_vlan_issue"]]
+    radio_issue_aps = [r for r in online_devs if r["has_radio_issue"]]
+    sec_issue_aps = [r for r in online_devs if r["has_security_issue"]]
+
+    now_ts = time.time()
+    snapshot = {
+        "ok": True,
+        "scanned": True,
+        "scanned_at": now_ts,
+        "scanned_at_str": datetime.datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S"),
+        "duration_sec": round(now_ts - t0, 2),
+        "summary": {
+            "total_aps": len(results),
+            "online_aps": online_count,
+            "offline_aps": len(offline_aps),
+            "clean_aps": len(clean_aps),
+            "aps_with_issues": len(aps_with_critical_or_warn),
+            "ssid_issue_aps": len(ssid_issue_aps),
+            "password_issue_aps": len(pwd_issue_aps),
+            "password_missing_aps": len(pwd_missing_aps),
+            "password_mismatch_aps": len(pwd_mismatch_aps),
+            "vlan_issue_aps": len(vlan_issue_aps),
+            "radio_issue_aps": len(radio_issue_aps),
+            "security_issue_aps": len(sec_issue_aps),
+        },
+        "ssid_baselines": ssid_baselines,
+        "devices": results,
+    }
+    if not device_ids:
+        with _FLEET_AUDIT_LOCK:
+            global _FLEET_AUDIT_CACHE
+            _FLEET_AUDIT_CACHE = snapshot
+    return snapshot
+
+
+def _build_fleet_audit_prompt(audit: dict) -> str:
+    s = audit["summary"]
+    baselines = audit.get("ssid_baselines") or []
+    devices = audit.get("devices") or []
+
+    lines = [
+        "Kamu adalah Asisten AI Jaringan Wi-Fi RS Anwar Medika (Sidoarjo).",
+        "Tugas utamamu: membantu admin IT memeriksa kekurangan konfigurasi seluruh Access Point MikroTik — terutama apakah SSID standar sudah lengkap di 2.4/5 GHz, apakah password sudah terset atau belum, apakah password sama di semua AP (dicek lewat hash 6-karakter), VLAN, radio aktif/mati, bridge port, dan keamanan.",
+        "",
+        f"=== RINGKASAN SCAN SEMUA AP ({audit.get('scanned_at_str', '-')}, durasi {audit.get('duration_sec', 0)}s) ===",
+        f"- Total AP: {s['total_aps']} | Online: {s['online_aps']} | Offline: {s['offline_aps']}",
+        f"- AP Lengkap (tanpa masalah kritis/peringatan): {s['clean_aps']}",
+        f"- AP Online dengan temuan kritis/peringatan: {s['aps_with_issues']}",
+        f"  * Masalah SSID (hilang/kurang band): {s['ssid_issue_aps']} AP",
+        f"  * Masalah Password (belum set: {s['password_missing_aps']} AP, beda hash dari mayoritas: {s['password_mismatch_aps']} AP, total: {s['password_issue_aps']} AP)",
+        f"  * Masalah VLAN berbeda: {s['vlan_issue_aps']} AP",
+        f"  * Masalah Radio/Bridge: {s['radio_issue_aps']} AP",
+        f"  * Masalah Keamanan/Sistem: {s['security_issue_aps']} AP",
+        (
+            f"  * Catatan Hardening (info): "
+            f"{sum(1 for d in devices if d['online'] and d.get('insecure_services'))} AP aktifkan telnet/ftp/www, "
+            f"{sum(1 for d in devices if d['online'] and any(w.get('uses_legacy_crypto') for w in d['wireless'] if not w['disabled']))} AP izinkan WPA1/TKIP, "
+            f"{sum(1 for d in devices if d['online'] and 0 < d.get('free_hdd_kb', 0) < 1500)} AP flash < 1500 KB"
+        ),
+        "",
+        "=== DAFTAR SSID & STANDAR MAYORITAS ===",
+    ]
+
+    for b in baselines:
+        tag = "[STANDAR]" if b["is_standard"] else "[NON-STANDAR]"
+        if b["expected_password_set"]:
+            variants = ", ".join(
+                f"#{v['hash']} ({v['ap_count']} AP)"
+                for v in (b.get("password_hash_variants") or [])[:5]
+            )
+            pwd_txt = f"BER-PASSWORD (mayoritas #{b['majority_password_hash']}; varian: {variants}; open={b['open_ifaces']} radio)"
+        else:
+            pwd_txt = f"OPEN / TANPA PASSWORD (open={b['open_ifaces']} radio, ber-password={b['pwd_set_ifaces']} radio)"
+        lines.append(
+            f"- {tag} '{b['ssid']}': ada di {b['ap_count']}/{s['online_aps']} AP online "
+            f"(2.4G={b['band_2g_ap_count']}, 5G={b['band_5g_ap_count']}), "
+            f"VLAN mayoritas={b['majority_vlan']}, {pwd_txt}"
+        )
+
+    offline_list = [d for d in devices if not d["online"]]
+    if offline_list:
+        lines.append("")
+        lines.append(f"=== AP OFFLINE / GAGAL SCAN ({len(offline_list)} AP) ===")
+        for d in offline_list:
+            lines.append(f"- {d['device_name']} ({d['host']}): {d.get('error') or 'unreachable'}")
+
+    problem_aps = [d for d in devices if d["online"] and (d["critical_count"] > 0 or d["warning_count"] > 0)]
+    lines.append("")
+    lines.append(f"=== DETAIL AP DENGAN TEMUAN KRITIS / PERINGATAN ({len(problem_aps)} AP) ===")
+    if not problem_aps:
+        lines.append("- Tidak ada AP online yang memiliki temuan kritis/peringatan.")
+    else:
+        for d in problem_aps:
+            wl_brief = []
+            for w in d["wireless"]:
+                st_flag = "OFF" if w["disabled"] else "ON"
+                pwd_flag = f"PWD#{w['password_hash']}(len={w['password_len']})" if w["password_set"] else "OPEN"
+                br_flag = "" if w["in_bridge"] else ",NO-BRIDGE"
+                wl_brief.append(f"{w['name']}({w['band']},{st_flag}):'{w['ssid']}'[{pwd_flag},{w['vlan_label']}{br_flag}]")
+            iss_brief = "; ".join(
+                f"[{i['severity'].upper()}/{i['category']}] {i['message']}"
+                for i in d["issues"]
+                if i["severity"] in ("critical", "warning")
+            )
+            lines.append(f"- {d['device_name']} ({d['host']} | {d['board']} | ROS {d['version']})")
+            lines.append(f"  Radio: {' | '.join(wl_brief) if wl_brief else '(tidak ada)'}")
+            lines.append(f"  Temuan: {iss_brief}")
+
+    clean_list = [d for d in devices if d["online"] and d["critical_count"] == 0 and d["warning_count"] == 0]
+    lines.append("")
+    lines.append(f"=== AP LENGKAP & SESUAI STANDAR ({len(clean_list)} AP) ===")
+    if clean_list:
+        compact_clean = []
+        for d in clean_list:
+            ssids_u = sorted({w["ssid"] for w in d["wireless"] if w["ssid"] and not w["disabled"]})
+            info_cnt = d["info_count"]
+            note = f" (info:{info_cnt})" if info_cnt else ""
+            compact_clean.append(f"{d['device_name']}({d['host']}): {', '.join(ssids_u)}{note}")
+        lines.append("\n".join(f"- {c}" for c in compact_clean))
+
+    lines.extend([
+        "",
+        "=== ATURAN MENJAWAB ===",
+        "1. Gunakan bahasa Indonesia yang jelas, ramah, rapi (gunakan bullet/numbering/bold bila membantu), dan langsung ke inti.",
+        "2. Jawaban HARUS 100% berdasar data scan di atas. Jangan pernah mengarang nama AP, IP, SSID, atau status password.",
+        "3. Saat ditanya soal password: jelaskan apakah password sudah terset/belum dan apakah hash-nya sama atau berbeda dengan mayoritas AP. Ingatkan secara singkat bahwa demi keamanan sistem hanya menyimpan hash 6-karakter (bukan teks sandi asli).",
+        "4. Jika ditemukan kekurangan SSID/password, berikan rekomendasi langkah perbaikan praktis (misalnya gunakan fitur 'Sinkronisasi Wi-Fi Massal' di dashboard untuk tambah SSID, ganti SSID & sandi, atau samakan password serentak, serta berikan perintah CLI MikroTik jika diminta).",
+        "5. Jika user bertanya tentang satu AP tertentu, sebutkan detail lengkap seluruh radio, SSID, status password, VLAN, dan kekurangannya.",
+    ])
+    return "\n".join(lines)
+
+
+def _local_fleet_audit_reply(audit: dict, user_msg: str) -> str:
+    """Fallback deterministik berbasis hasil scan nyata jika model LLM sedang tidak tersedia."""
+    s = audit["summary"]
+    devices = audit.get("devices") or []
+    baselines = audit.get("ssid_baselines") or []
+    msg = (user_msg or "").lower()
+
+    # Cek apakah user menyebut nama / IP AP spesifik
+    matched_aps = [
+        d for d in devices
+        if (d["device_name"].lower() in msg and len(d["device_name"]) >= 4)
+        or (d["host"] and d["host"] in msg)
+    ]
+    if matched_aps:
+        out = [f"Berikut detail hasil scan terbaru ({audit['scanned_at_str']}):"]
+        for d in matched_aps[:5]:
+            out.append(f"\n**{d['device_name']}** (`{d['host']}`) — {'Online' if d['online'] else 'Offline'}")
+            if not d["online"]:
+                out.append(f"- Gagal diakses: {d.get('error')}")
+                continue
+            for w in d["wireless"]:
+                pwd_txt = f"Password terset (hash #{w['password_hash']}, {w['password_len']} kar)" if w["password_set"] else "TANPA PASSWORD (Open)"
+                out.append(
+                    f"- `{w['name']}` ({w['band']}, {'Nonaktif' if w['disabled'] else 'Aktif'}): "
+                    f"SSID **{w['ssid'] or '(kosong)'}** · {pwd_txt} · {w['vlan_label']}"
+                )
+            if d["issues"]:
+                out.append("- Temuan:")
+                for iss in d["issues"]:
+                    out.append(f"  - [{iss['severity'].upper()}] {iss['message']}")
+            else:
+                out.append("- Semua pengaturan SSID, password, dan VLAN sesuai standar.")
+        return "\n".join(out)
+
+    # Ringkasan terfokus SSID & password
+    out = [
+        f"**Hasil Audit Semua AP** (Scan: {audit['scanned_at_str']})",
+        f"- Total: **{s['total_aps']} AP** ({s['online_aps']} online, {s['offline_aps']} offline)",
+        f"- Lengkap & sesuai standar: **{s['clean_aps']} AP** | Perlu perhatian: **{s['aps_with_issues']} AP**",
+        "",
+        "**Ringkasan SSID & Status Password:**",
+    ]
+    for b in baselines[:10]:
+        tag = "Standar" if b["is_standard"] else "Non-standar"
+        if b["expected_password_set"]:
+            pwd_s = f"Password terset (mayoritas hash `#{b['majority_password_hash']}`, {len(b['password_hash_variants'])} variasi)"
+        else:
+            pwd_s = "Open / Tanpa Password"
+        out.append(f"- **{b['ssid']}** ({tag}): aktif di **{b['ap_count']}/{s['online_aps']} AP** · {pwd_s} · VLAN {b['majority_vlan']}")
+
+    pwd_probs = [d for d in devices if d["online"] and d["has_password_issue"]]
+    ssid_probs = [d for d in devices if d["online"] and d["has_ssid_issue"]]
+    other_probs = [
+        d for d in devices
+        if d["online"] and (d["has_vlan_issue"] or d["has_radio_issue"] or d["has_security_issue"])
+    ]
+
+    if pwd_probs:
+        out.append(f"\n**Temuan Password ({len(pwd_probs)} AP):**")
+        for d in pwd_probs[:20]:
+            msgs = "; ".join(i["message"] for i in d["issues"] if i["category"] == "password" and i["severity"] in ("critical", "warning"))
+            out.append(f"- **{d['device_name']}** (`{d['host']}`): {msgs}")
+        if len(pwd_probs) > 20:
+            out.append(f"- ...dan {len(pwd_probs) - 20} AP lainnya.")
+    else:
+        out.append("\n**Status Password:** Semua SSID ber-password pada AP online sudah terset dan konsisten.")
+
+    if ssid_probs:
+        out.append(f"\n**Temuan SSID Kurang / Hilang ({len(ssid_probs)} AP):**")
+        for d in ssid_probs[:20]:
+            msgs = "; ".join(i["message"] for i in d["issues"] if i["category"] == "ssid" and i["severity"] in ("critical", "warning"))
+            out.append(f"- **{d['device_name']}** (`{d['host']}`): {msgs}")
+        if len(ssid_probs) > 20:
+            out.append(f"- ...dan {len(ssid_probs) - 20} AP lainnya.")
+
+    if ("vlan" in msg or "radio" in msg or "kurang" in msg or "semua" in msg or "rangkum" in msg) and other_probs:
+        out.append(f"\n**Temuan VLAN / Radio / Keamanan ({len(other_probs)} AP):**")
+        for d in other_probs[:15]:
+            msgs = "; ".join(
+                i["message"] for i in d["issues"]
+                if i["category"] in ("vlan", "radio", "bridge", "security", "system")
+                and i["severity"] in ("critical", "warning")
+            )
+            if msgs:
+                out.append(f"- **{d['device_name']}** (`{d['host']}`): {msgs}")
+
+    offline_list = [d for d in devices if not d["online"]]
+    if offline_list:
+        names = ", ".join(f"{d['device_name']} ({d['host']})" for d in offline_list[:10])
+        more = f" (+{len(offline_list) - 10} lainnya)" if len(offline_list) > 10 else ""
+        out.append(f"\n**AP Offline ({len(offline_list)} AP):** {names}{more}")
+
+    out.append("\n*Tips: Gunakan menu **Sinkronisasi Wi-Fi** untuk menambah SSID yang kurang atau menyamakan password ke AP bermasalah sekaligus.*")
+    return "\n".join(out)
+
+
+@app.get("/api/ai/fleet-audit")
+def api_get_fleet_audit():
+    with _FLEET_AUDIT_LOCK:
+        snap = _FLEET_AUDIT_CACHE
+    if not snap:
+        return {"ok": True, "scanned": False, "summary": None, "ssid_baselines": [], "devices": []}
+    return snap
+
+
+@app.post("/api/ai/fleet-audit/scan")
+def api_scan_fleet_audit(req: FleetAuditScanReq | None = None):
+    dids = req.device_ids if (req and req.device_ids) else None
+    return run_fleet_audit(device_ids=dids)
+
+
+@app.post("/api/ai/fleet-chat")
+def api_ai_fleet_chat(req: FleetAiChatReq):
+    user_msg = (req.message or "").strip()
+    if not user_msg:
+        raise HTTPException(400, "Pesan chat tidak boleh kosong")
+    target_model = req.model.strip() if req.model else None
+
+    with _FLEET_AUDIT_LOCK:
+        audit = _FLEET_AUDIT_CACHE
+
+    need_scan = req.force_scan or (
+        req.auto_scan and (
+            audit is None or (time.time() - float(audit.get("scanned_at") or 0)) > _FLEET_AUDIT_STALE_SEC
+        )
+    )
+    did_scan = False
+    if need_scan:
+        audit = run_fleet_audit()
+        did_scan = True
+
+    if not audit:
+        raise HTTPException(400, "Belum ada data scan AP. Jalankan Scan Semua AP terlebih dahulu.")
+
+    system_prompt = _build_fleet_audit_prompt(audit)
+    reply, engine, used_model = call_omniroute_chat(
+        system_prompt,
+        user_msg,
+        model=target_model,
+        history=req.history,
+        max_tokens=2048,
+    )
+    if not reply:
+        reply = _local_fleet_audit_reply(audit, user_msg)
+        engine = "Audit Lokal (Data Scan Langsung)"
+
+    return {
+        "ok": True,
+        "reply": reply,
+        "timestamp": time.strftime("%H:%M:%S"),
+        "engine": engine,
+        "model": used_model,
+        "did_scan": did_scan,
+        "scanned_at": audit.get("scanned_at"),
+        "scanned_at_str": audit.get("scanned_at_str"),
+        "audit": audit if did_scan else None,
+    }
 
 
 # ---------------------------------------------------------------- Floor Plans & Heatmap Mapping
@@ -6736,6 +8193,14 @@ def plan_rrm_via_omniroute(
     lalu validasi ketat terhadap daftar frekuensi legal perangkat agar aman di-push ke MikroTik."""
     cfg = load_ai_config()
     model_name = ((model_override or "").strip() or (cfg.get("model") or "auto/best-chat").strip())
+    if model_name.lower().startswith("claude-code/"):
+        raw_model = model_name.split("/", 1)[1].strip() or "claude-opus-5-6"
+        engine_label = f"Claude Code ({raw_model})"
+    elif model_name.lower().startswith("agy/"):
+        raw_model = model_name.split("/", 1)[1].strip()
+        engine_label = f"Antigravity ({raw_model})"
+    else:
+        engine_label = f"OmniRoute ({model_name})"
     base_url = cfg.get("base_url", "https://api.example.com/v1").rstrip("/")
     api_key = cfg.get("api_key") or DEFAULT_AI_CONFIG["api_key"]
     endpoint = f"{base_url}/chat/completions"
@@ -6865,6 +8330,17 @@ def plan_rrm_via_omniroute(
         else:
             last_err = err or "Antigravity CLI gagal merespons"
             print(f"[RRM-Antigravity] failed ({model_name}): {last_err}")
+    elif model_name.lower().startswith("claude-code/"):
+        content, err = call_claude_code_chat(system_prompt, user_msg, model_name, timeout_sec=120)
+        if content:
+            parsed = _extract_json_object(content)
+            if parsed is None:
+                preview = content.replace("\n", " ")[:180]
+                print(f"[RRM-ClaudeCode] invalid JSON ({model_name}): {preview!r}")
+                last_err = "respons Claude Code bukan JSON valid"
+        else:
+            last_err = err or "Claude Code CLI gagal merespons"
+            print(f"[RRM-ClaudeCode] failed ({model_name}): {last_err}")
     else:
         for attempt in range(1, 3):
             try:
@@ -6925,7 +8401,7 @@ def plan_rrm_via_omniroute(
         compare = {
             "rrm": rrm_summary,
             "omniroute": {
-                "engine": f"OmniRoute ({model_name})",
+                "engine": engine_label,
                 "model": model_name,
                 "available": False,
                 "error": last_err,
@@ -6939,10 +8415,10 @@ def plan_rrm_via_omniroute(
             },
             "winner": "rrm_engine",
             "omniroute_rejected_by_math": False,
-            "verdict": f"OmniRoute ({model_name}) tidak dapat dihubungi ({last_err}) — fallback otomatis ke rrm_engine.py.",
+            "verdict": f"{engine_label} tidak dapat dihubungi ({last_err}) — fallback otomatis ke rrm_engine.py.",
         }
         meta = {
-            "engine": f"rrm_engine.py (fallback OmniRoute: {last_err})",
+            "engine": f"rrm_engine.py (fallback {engine_label}: {last_err})",
             "used_omniroute": False,
             "model": model_name,
             "error": last_err,
@@ -7088,7 +8564,7 @@ def plan_rrm_via_omniroute(
     better_than_rrm = bool(aps_graph) and (omni_cost_after < rrm_cost_after * (1.0 - 1e-9))
 
     omni_summary = {
-        "engine": f"OmniRoute ({model_name})",
+        "engine": engine_label,
         "model": model_name,
         "available": True,
         "error": None,
@@ -7103,7 +8579,7 @@ def plan_rrm_via_omniroute(
 
     if worse_than_rrm:
         verdict = (
-            f"Rencana OmniRoute ({model_name}) ditolak otomatis: cost interferensi lebih buruk "
+            f"Rencana {engine_label} ditolak otomatis: cost interferensi lebih buruk "
             f"({omni_cost_after:.3g} mW, gain {omni_gain}%) dibanding rrm_engine.py "
             f"({rrm_cost_after:.3g} mW, gain {rrm_gain}%). Memakai rencana rrm_engine.py."
         )
@@ -7115,7 +8591,7 @@ def plan_rrm_via_omniroute(
             "verdict": verdict,
         }
         meta = {
-            "engine": f"rrm_engine.py (OmniRoute ditolak: interferensi lebih buruk)",
+            "engine": f"rrm_engine.py ({engine_label} ditolak: interferensi lebih buruk)",
             "used_omniroute": False,
             "model": model_name,
             "error": None,
@@ -7127,14 +8603,14 @@ def plan_rrm_via_omniroute(
 
     if better_than_rrm:
         verdict = (
-            f"OmniRoute ({model_name}) menang secara matematis: cost interferensi lebih rendah "
+            f"{engine_label} menang secara matematis: cost interferensi lebih rendah "
             f"({omni_cost_after:.3g} mW, gain {omni_gain}%) dibanding rrm_engine.py "
             f"({rrm_cost_after:.3g} mW, gain {rrm_gain}%)."
         )
     else:
         verdict = (
             f"Skor interferensi setara ({omni_cost_after:.3g} mW, gain {omni_gain}%). "
-            f"Rencana OmniRoute ({model_name}) lolos validasi matematis."
+            f"Rencana {engine_label} lolos validasi matematis."
         )
 
     compare = {
@@ -7146,7 +8622,7 @@ def plan_rrm_via_omniroute(
     }
 
     new_plan = dict(base_plan)
-    new_plan["engine"] = f"OmniRoute ({model_name})"
+    new_plan["engine"] = engine_label
     new_plan["omniroute_rationale"] = omni_rationale
     new_plan["dca"] = {
         **(base_plan.get("dca") or {}),
@@ -7154,7 +8630,7 @@ def plan_rrm_via_omniroute(
         "cost_before": omni_eval["cost_before"],
         "cost_after": omni_eval["cost_after"],
         "gain_pct": omni_gain,
-        "engine": f"OmniRoute ({model_name})",
+        "engine": engine_label,
     }
     new_plan["tpc"] = valid_tpc
     new_plan["summary"] = {
@@ -7166,7 +8642,7 @@ def plan_rrm_via_omniroute(
         "actionable": bool(valid_ch or valid_tpc or base_plan.get("steering") or base_plan.get("roam")),
     }
     meta = {
-        "engine": f"OmniRoute ({model_name})",
+        "engine": engine_label,
         "used_omniroute": True,
         "model": model_name,
         "error": None,
@@ -9012,7 +10488,7 @@ _opt_db_init()
 # FLEET WI-FI SYNC: SINKRONISASI SSID & GANTI PASSWORD MASSAL
 # ==============================================================================
 class FleetWifiSyncReq(BaseModel):
-    action: str = Field(..., description="rotate_password | create_ssid | rename_ssid")
+    action: str = Field(..., description="rotate_password | create_ssid | rename_ssid | delete_ssid")
     device_ids: list[str] = Field(default_factory=list)
     target_ssid: str
     master_ssid: str | None = None   # opsional (create_ssid): hanya pasang Virtual AP pada radio master ber-SSID ini
@@ -9025,6 +10501,7 @@ class FleetWifiSyncReq(BaseModel):
     hide_ssid: bool = False
     add_bridge: bool = True
     bridge_name: str = "bridge1"
+    remove_unused_profile: bool = True
     dry_run: bool = False
 
 
@@ -9234,30 +10711,123 @@ def _sync_wifi_on_device(dev: dict, req: FleetWifiSyncReq) -> dict:
                     for w in all_wl
                     if (w.get("ssid") or "").strip() != target_ssid
                 }
-                ded_name = _slug_profile(new_ssid)
+                base_ded_name = _slug_profile(new_ssid)
                 updated_profs: set[str] = set()
                 for w in matched:
-                    if not dry:
-                        wl_res.set(id=w["id"], ssid=new_ssid)
-                    actions.append(f"{w.get('name')}: SSID '{target_ssid}' -> '{new_ssid}'")
+                    iface_name = w.get("name") or ""
+                    set_attrs: dict[str, str] = {"ssid": new_ssid}
                     if pwd:
                         cur_prof = w.get("security-profile") or "default"
                         if cur_prof == "default" or cur_prof in other_profiles:
+                            ded_name = base_ded_name
+                            if ded_name in other_profiles:
+                                ded_name = _slug_profile(f"{new_ssid}-{iface_name or 'vap'}")
                             if ded_name not in updated_profs:
                                 actions.append(_ensure_wpa2_profile(ded_name, pwd))
                                 updated_profs.add(ded_name)
                             if cur_prof != ded_name:
-                                if not dry:
-                                    wl_res.set(id=w["id"], **{"security-profile": ded_name})
-                                actions.append(f"{w.get('name')}: profile -> '{ded_name}'")
-                        elif cur_prof not in updated_profs:
-                            actions.append(_ensure_wpa2_profile(cur_prof, pwd))
-                            updated_profs.add(cur_prof)
+                                set_attrs["security-profile"] = ded_name
+                                actions.append(f"{iface_name}: profile -> '{ded_name}'")
+                        else:
+                            if cur_prof not in updated_profs:
+                                actions.append(_ensure_wpa2_profile(cur_prof, pwd))
+                                updated_profs.add(cur_prof)
+                    if not dry:
+                        wl_res.set(id=w["id"], **set_attrs)
+                    pwd_note = " + password baru" if pwd else ""
+                    actions.append(f"{iface_name}: SSID '{target_ssid}' -> '{new_ssid}'{pwd_note}")
+                if not dry:
+                    invalidate_wireless_meta_cache(did)
                 prefix = "[Preview] " if dry else ""
+                pwd_summary = " + password baru" if pwd else ""
                 return {
                     "device_id": did, "device_name": dname, "host": host,
                     "status": "ok", "actions": actions,
-                    "message": f"{prefix}SSID diubah ke '{new_ssid}' ({len(matched)} radio)",
+                    "message": f"{prefix}SSID '{target_ssid}' diubah ke '{new_ssid}'{pwd_summary} ({len(matched)} radio)",
+                }
+
+            elif req.action == "delete_ssid":
+                matched = [w for w in all_wl if (w.get("ssid") or "").strip() == target_ssid]
+                if not matched:
+                    return {
+                        "device_id": did, "device_name": dname, "host": host,
+                        "status": "skipped", "actions": [],
+                        "message": f"SSID '{target_ssid}' tidak ditemukan di AP ini",
+                    }
+                vaps = [
+                    w for w in matched
+                    if w.get("master-interface") and w.get("master-interface") != "none"
+                ]
+                masters_hit = [
+                    w for w in matched
+                    if not w.get("master-interface") or w.get("master-interface") == "none"
+                ]
+                for m in masters_hit:
+                    actions.append(
+                        f"{m.get('name')}: radio master dilewati (tidak bisa dihapus di RouterOS; gunakan 'Ganti SSID & Sandi')"
+                    )
+                if not vaps:
+                    return {
+                        "device_id": did, "device_name": dname, "host": host,
+                        "status": "skipped", "actions": actions,
+                        "message": f"SSID '{target_ssid}' hanya ada di radio master — tidak bisa dihapus",
+                    }
+
+                bp_res = None
+                try:
+                    bp_res = mt.resource("/interface/bridge/port")
+                except Exception:
+                    bp_res = None
+
+                removed_ids = set()
+                removed_profiles: set[str] = set()
+                for w in vaps:
+                    vap_name = w.get("name") or ""
+                    vap_prof = (w.get("security-profile") or "default").strip()
+                    if vap_prof:
+                        removed_profiles.add(vap_prof)
+                    if bp_res and vap_name:
+                        try:
+                            for p in bp_res.get(interface=vap_name):
+                                if not dry:
+                                    bp_res.remove(id=p["id"])
+                                actions.append(f"lepas port bridge '{p.get('bridge') or '-'}' untuk {vap_name}")
+                        except Exception:
+                            pass
+                    if not dry:
+                        wl_res.remove(id=w["id"])
+                    removed_ids.add(w["id"])
+                    actions.append(f"hapus Virtual AP {vap_name} (SSID '{target_ssid}')")
+
+                # Bersihkan security profile otomatis (sec-*) jika sudah tidak dipakai interface lain
+                if req.remove_unused_profile and removed_profiles:
+                    remaining_profiles = {
+                        (w.get("security-profile") or "default").strip()
+                        for w in all_wl
+                        if w["id"] not in removed_ids
+                    }
+                    for prof_name in sorted(removed_profiles):
+                        if prof_name == "default" or not prof_name.startswith("sec-"):
+                            continue
+                        if prof_name in remaining_profiles:
+                            continue
+                        existing_prof = sec_by_name.get(prof_name)
+                        if existing_prof:
+                            try:
+                                if not dry:
+                                    sec_res.remove(id=existing_prof["id"])
+                                actions.append(f"hapus profile tidak terpakai '{prof_name}'")
+                            except Exception:
+                                pass
+
+                if not dry:
+                    invalidate_wireless_meta_cache(did)
+                prefix = "[Preview] " if dry else ""
+                skip_note = f" ({len(masters_hit)} radio master dilewati)" if masters_hit else ""
+                return {
+                    "device_id": did, "device_name": dname, "host": host,
+                    "status": "ok", "actions": actions,
+                    "message": f"{prefix}{len(vaps)} Virtual AP '{target_ssid}' dihapus{skip_note}",
                 }
 
             elif req.action == "create_ssid":
@@ -9345,6 +10915,8 @@ def _sync_wifi_on_device(dev: dict, req: FleetWifiSyncReq) -> dict:
                         "status": "skipped", "actions": actions,
                         "message": f"SSID '{target_ssid}' sudah ada di seluruh band target",
                     }
+                if not dry:
+                    invalidate_wireless_meta_cache(did)
                 prefix = "[Preview] " if dry else ""
                 return {
                     "device_id": did, "device_name": dname, "host": host,
@@ -9368,13 +10940,16 @@ def _sync_wifi_on_device(dev: dict, req: FleetWifiSyncReq) -> dict:
 
 @app.post("/api/fleet/wifi/sync")
 def api_fleet_wifi_sync(req: FleetWifiSyncReq):
-    """Sinkronisasi SSID / ganti password Wi-Fi secara massal ke AP terpilih (mendukung dry-run preview)."""
-    if req.action not in ("rotate_password", "create_ssid", "rename_ssid"):
-        raise HTTPException(400, "Aksi harus rotate_password, create_ssid, atau rename_ssid")
+    """Sinkronisasi SSID, ganti password, atau hapus Virtual AP Wi-Fi secara massal (mendukung dry-run preview)."""
+    if req.action not in ("rotate_password", "create_ssid", "rename_ssid", "delete_ssid"):
+        raise HTTPException(400, "Aksi harus rotate_password, create_ssid, rename_ssid, atau delete_ssid")
     if not (req.target_ssid or "").strip():
         raise HTTPException(400, "Nama SSID target wajib diisi")
-    if req.action == "rename_ssid" and not (req.new_ssid or "").strip():
-        raise HTTPException(400, "Nama SSID baru wajib diisi")
+    if req.action == "rename_ssid":
+        if not (req.new_ssid or "").strip():
+            raise HTTPException(400, "Nama SSID baru wajib diisi")
+        if (req.new_ssid or "").strip() == req.target_ssid.strip() and not (req.password or "").strip():
+            raise HTTPException(400, "Nama SSID baru sama dengan SSID lama. Isi nama baru atau password baru.")
     if req.action == "rotate_password":
         if not (req.password or "").strip() or len(req.password.strip()) < 8:
             raise HTTPException(400, "Password WPA2-PSK minimal 8 karakter")

@@ -66,10 +66,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               </div>
               <div>
                 <h1 className="text-xl font-extrabold tracking-tight text-[#11141c] leading-tight">
-                  RSAM Controller
+                  Wi-Fi RSAM
                 </h1>
                 <p className="text-xs font-medium text-[#3b4459] mt-0.5">
-                  MikroTik Fleet &amp; RRM · RS Anwar Medika
+                  Pengelola Wi-Fi · RS Anwar Medika
                 </p>
               </div>
             </div>
@@ -81,9 +81,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           <div className="flex items-center justify-between text-xs font-semibold text-[#2e3748] pt-1">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#0e9f77]" />
-              Live Socket 8728
+              API MikroTik 8728
             </span>
-            <span className="font-mono">77 AP Armada</span>
+            <span className="font-mono">Multi-AP RSAM</span>
           </div>
         </div>
 
@@ -92,10 +92,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-extrabold text-[#11141c] tracking-tight">
-                Masuk Sesi NOC
+                Masuk Dashboard
               </h2>
               <p className="text-xs text-[#646d7e] mt-0.5">
-                Autentikasi administrator jaringan rumah sakit
+                Login administrator jaringan rumah sakit
               </p>
             </div>
             <div className="w-10 h-10 rounded-2xl bg-[#e6f7f1] text-[#0e9f77] flex items-center justify-center shrink-0">
@@ -114,7 +114,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-[#333c4d] flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-[#5a657a]" aria-hidden="true" />
-                Username NOC
+                Username
               </label>
               <input
                 type="text"

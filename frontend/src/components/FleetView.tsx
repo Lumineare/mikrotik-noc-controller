@@ -27,6 +27,7 @@ import {
 import { FleetDevice, Device } from '../types';
 import { DeviceCard } from './DeviceCard';
 import { WifiDiagnostics } from './WifiDiagnostics';
+import { DailyClientsChart } from './DailyClientsChart';
 
 interface FleetViewProps {
   fleet: FleetDevice[];
@@ -188,7 +189,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   return (
     <div className="space-y-4 sm:space-y-5 pb-24">
       {/* Row 1: Material You Light Hero Tonal Card + Segmented Progress Capacity Card */}
-      <section aria-label="Ringkasan telemetri armada" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <section aria-label="Ringkasan status AP" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Signature Tonal Lavender-Slate Hero Card */}
         <div className="my-hero p-5 sm:p-6 flex flex-col justify-between gap-5">
           <div className="flex items-center justify-between gap-3">
@@ -198,10 +199,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="text-base font-extrabold text-[#11141c] tracking-tight truncate">
-                  Armada Wi-Fi RSAM
+                  Wi-Fi RS Anwar Medika
                 </div>
                 <div className="text-xs font-semibold text-[#3b4459] truncate">
-                  {onlineCount} online · {offlineCount} offline · Avg CPU {avgCpu}%
+                  {onlineCount} online · {offlineCount} offline · Rata-rata CPU {avgCpu}%
                 </div>
               </div>
             </div>
@@ -224,7 +225,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <span>
               {selectedIds.size > 0
                 ? `Optimalkan Terpilih · ${selectedIds.size} AP`
-                : `AI Optimize Armada · ${fleet.length} AP`}
+                : `Optimalkan Semua AP · ${fleet.length} AP`}
             </span>
           </button>
         </div>
@@ -235,7 +236,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <div className="flex items-center gap-2.5">
               <Server className="w-5 h-5 text-[#3b4459]" aria-hidden="true" />
               <span className="text-base font-extrabold text-[#11141c] tracking-tight">
-                Ketersediaan Armada
+                Status Koneksi AP
               </span>
             </div>
             <span className="text-lg font-extrabold font-mono text-[#11141c] tabular-nums">
@@ -353,8 +354,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
         </button>
       </section>
 
+      {/* Row 2.5: Daily Connected Clients Line Chart */}
+      <DailyClientsChart />
+
       {/* Row 3: Quick Action Feature List Cards */}
-      <section aria-label="Aksi cepat armada" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+      <section aria-label="Menu cepat" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         <button
           type="button"
           onClick={() => onOpenWifiSyncModal(selectedIds.size > 0 ? Array.from(selectedIds) : undefined)}
@@ -364,9 +368,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <Wifi className="w-6 h-6" aria-hidden="true" />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="text-sm font-extrabold text-[#11141c] truncate">Wi-Fi Sync</div>
+            <div className="text-sm font-extrabold text-[#11141c] truncate">Sinkronisasi Wi-Fi</div>
             <div className="text-xs text-[#646d7e] line-clamp-2 mt-0.5">
-              Sinkronisasi SSID &amp; ganti sandi Wi-Fi massal
+              Tambah, ganti nama/sandi, atau hapus SSID massal
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-[#8b95a7] group-hover:text-[#11141c] group-hover:translate-x-0.5 transition-all shrink-0" />
@@ -381,9 +385,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <SignalLow className="w-6 h-6" aria-hidden="true" />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="text-sm font-extrabold text-[#11141c] truncate">Anti-Sticky RSSI</div>
+            <div className="text-sm font-extrabold text-[#11141c] truncate">Batas Sinyal (Roaming)</div>
             <div className="text-xs text-[#646d7e] line-clamp-2 mt-0.5">
-              Atur batas sinyal minimum agar klien lancar roaming
+              Atur batas sinyal minimum agar klien lancar pindah AP
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-[#8b95a7] group-hover:text-[#11141c] group-hover:translate-x-0.5 transition-all shrink-0" />
@@ -398,9 +402,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <Terminal className="w-6 h-6" aria-hidden="true" />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="text-sm font-extrabold text-[#11141c] truncate">Batch Script CLI</div>
+            <div className="text-sm font-extrabold text-[#11141c] truncate">Skrip Massal</div>
             <div className="text-xs text-[#646d7e] line-clamp-2 mt-0.5">
-              Eksekusi perintah RouterOS serentak ke banyak AP
+              Jalankan perintah RouterOS serentak ke banyak AP
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-[#8b95a7] group-hover:text-[#11141c] group-hover:translate-x-0.5 transition-all shrink-0" />
@@ -415,9 +419,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <SlidersHorizontal className="w-6 h-6" aria-hidden="true" />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="text-sm font-extrabold text-[#11141c] truncate">AI Optimize RRM</div>
+            <div className="text-sm font-extrabold text-[#11141c] truncate">Optimasi AI</div>
             <div className="text-xs text-[#646d7e] line-clamp-2 mt-0.5">
-              DCA channel, TX power &amp; analisis Antigravity AI
+              Atur channel, daya pancar &amp; analisis otomatis AI
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-[#8b95a7] group-hover:text-[#11141c] group-hover:translate-x-0.5 transition-all shrink-0" />
@@ -428,11 +432,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
       <div className="flex items-center justify-center flex-wrap gap-x-6 gap-y-2 py-1 text-[11px] text-[#646d7e] font-medium">
         <span className="inline-flex items-center gap-1.5">
           <Lock className="w-3.5 h-3.5 text-[#3b4459]" aria-hidden="true" />
-          Lokal LAN RSAM
+          Jaringan Lokal RSAM
         </span>
         <span className="inline-flex items-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-[#3b4459]" aria-hidden="true" />
-          Unified Collector 30s
+          Cek Otomatis 30 Detik
         </span>
         <span className="inline-flex items-center gap-1.5">
           <Radio className="w-3.5 h-3.5 text-[#3b4459]" aria-hidden="true" />
@@ -447,7 +451,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
       {/* Unified Fleet Directory Shell */}
       <section
-        aria-label="Direktori perangkat armada"
+        aria-label="Daftar perangkat AP"
         className="my-card overflow-hidden"
       >
         {/* Top Filter & Action Toolbar */}
@@ -459,7 +463,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              aria-label="Filter perangkat armada"
+              aria-label="Cari perangkat AP"
               placeholder="Cari nama AP, IP, ruangan, atau board..."
               className="w-full bg-[#f2f4f8] border border-[#e3e7f0] focus:border-[#4a5568] focus:bg-white rounded-full pl-10 pr-4 py-2 text-xs text-[#11141c] placeholder-[#8b95a7] focus:outline-none font-mono transition-colors"
             />
@@ -533,10 +537,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
               className={`flex items-center gap-1.5 px-3 py-1.5 bg-[#f2f4f8] hover:bg-[#e6eaf2] border border-[#e3e7f0] text-[#333c4d] rounded-full text-xs font-mono font-semibold transition-colors ${
                 isRefreshing ? 'text-[#2574db]' : ''
               }`}
-              title="Refresh status perangkat"
+              title="Perbarui status perangkat"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>Probe</span>
+              <span>Cek Ulang</span>
             </button>
 
             <button

@@ -230,7 +230,7 @@ export const RfScanDrawer: React.FC<RfScanDrawerProps> = ({
                   <span>PERINGATAN: {result.rogue_count} ROGUE AP / EVIL TWIN TERDETEKSI!</span>
                 </div>
                 <p className="text-[10.5px] text-rose-800 leading-relaxed">
-                  Terdeteksi pemancar Wi-Fi yang menyiarkan nama SSID RSAM namun MAC Address (BSSID)-nya tidak terdaftar pada armada AP resmi controller.
+                  Terdeteksi pemancar Wi-Fi yang menyiarkan nama SSID RSAM namun MAC Address (BSSID)-nya tidak terdaftar pada daftar AP resmi.
                 </p>
                 <div className="space-y-1 pt-1">
                   {result.rogues?.map((rg) => (

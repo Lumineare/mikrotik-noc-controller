@@ -12,6 +12,9 @@ import {
   Smartphone,
   Tablet,
   Laptop,
+  Phone,
+  Router,
+  Cpu,
   CheckCircle2,
   AlertCircle,
   HelpCircle,
@@ -72,6 +75,12 @@ export const ClientTrailDrawer: React.FC<ClientTrailDrawerProps> = ({
       case 'mobile':
       case 'phone':
         return <Smartphone className="w-5 h-5 text-blue-600" />;
+      case 'voip':
+        return <Phone className="w-5 h-5 text-teal-600" />;
+      case 'network':
+        return <Router className="w-5 h-5 text-emerald-600" />;
+      case 'iot':
+        return <Cpu className="w-5 h-5 text-amber-600" />;
       default:
         return <Wifi className="w-5 h-5 text-slate-600" />;
     }

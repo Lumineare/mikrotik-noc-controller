@@ -13,6 +13,9 @@ import {
   Smartphone,
   Laptop,
   Tablet,
+  Phone,
+  Router,
+  Cpu,
   Radio,
   Tag,
   Sparkles,
@@ -41,7 +44,7 @@ interface ClientInfo {
   device_name?: string;
   vendor?: string;
   is_custom_name?: boolean;
-  device_type?: 'custom' | 'mobile' | 'laptop' | 'tablet' | 'vendor' | 'unknown';
+  device_type?: 'custom' | 'mobile' | 'laptop' | 'tablet' | 'voip' | 'network' | 'iot' | 'vendor' | 'unknown';
   signal: string;
   signal_dbm: number | null;
   tx_rate: string;
@@ -241,6 +244,16 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
     if (b.includes('asus')) return 'bg-sky-700 text-white';
     if (b.includes('dell') || b.includes('hp')) return 'bg-cyan-700 text-white';
     if (b.includes('huawei')) return 'bg-red-600 text-white';
+    if (b.includes('intel') || b.includes('foxconn') || b.includes('cybertan') || b.includes('lite-on') || b.includes('azurewave')) {
+      return 'bg-slate-700 text-white';
+    }
+    if (b.includes('grandstream') || b.includes('easy3call') || b.includes('yealink')) {
+      return 'bg-teal-700 text-white';
+    }
+    if (b.includes('mikrotik') || b.includes('tp-link') || b.includes('ubiquiti') || b.includes('cisco')) {
+      return 'bg-emerald-700 text-white';
+    }
+    if (b.includes('privat')) return 'bg-slate-500 text-white';
     return 'bg-slate-700 text-white';
   };
 
@@ -253,7 +266,16 @@ export const ApClientsModal: React.FC<ApClientsModalProps> = ({
     if (client.device_type === 'tablet' || name.includes('tablet') || name.includes('ipad') || model.includes('tab')) {
       return <Tablet className="w-3.5 h-3.5 text-indigo-600 shrink-0" />;
     }
-    if (client.device_type === 'mobile' || client.brand) {
+    if (client.device_type === 'voip' || name.includes('telepon ip')) {
+      return <Phone className="w-3.5 h-3.5 text-teal-600 shrink-0" />;
+    }
+    if (client.device_type === 'network' || name.includes('router / ap')) {
+      return <Router className="w-3.5 h-3.5 text-emerald-600 shrink-0" />;
+    }
+    if (client.device_type === 'iot' || name.includes('iot')) {
+      return <Cpu className="w-3.5 h-3.5 text-amber-600 shrink-0" />;
+    }
+    if (client.device_type === 'mobile' || name.includes('iphone') || name.includes('hp ')) {
       return <Smartphone className="w-3.5 h-3.5 text-blue-500 shrink-0" />;
     }
     return <Radio className="w-3.5 h-3.5 text-slate-500 shrink-0" />;

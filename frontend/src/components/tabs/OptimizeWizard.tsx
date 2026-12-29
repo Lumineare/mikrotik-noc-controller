@@ -303,13 +303,13 @@ export const OptimizeWizard: React.FC<{
     const confirmTitle = fleet
       ? isPartialFleet
         ? `Optimalkan ${selectedCount} AP Terpilih?`
-        : `Optimalkan Semua AP (${totalFleetCount || 'Armada'})?`
+        : `Optimalkan Semua AP (${totalFleetCount || 'Semua'})?`
       : 'Optimalkan AP Ini & Kirim Perbaikan?';
     const confirmText = fleet
       ? isPartialFleet
         ? `${lockedCount} AP lainnya DIKUNCI (tidak akan discan maupun diubah konfigurasinya). Push dilakukan paralel dengan pengaman otomatis; radio AP terpilih bisa restart singkat (10–30 detik).`
         : `Channel dihitung bersama antar-AP. Push dilakukan dengan pengaman otomatis; kalau AP mengalami blackout, konfigurasi dikembalikan otomatis. Radio bisa restart singkat (klien terputus 10–30 detik per AP).`
-      : 'Optimasi channel tetap dikelola global (fleet), tetapi PERBAIKAN (radio mati, frequency=auto, channel di luar rencana) tetap dikirim. TX power & steering ikut diterapkan. Radio bisa restart singkat (klien terputus 10–30 detik).';
+      : 'Optimasi channel tetap dikelola global (semua AP), tetapi PERBAIKAN (radio mati, frequency=auto, channel di luar rencana) tetap dikirim. TX power & steering ikut diterapkan. Radio bisa restart singkat (klien terputus 10–30 detik).';
 
     setConfirmDlg({
       isOpen: true,
@@ -389,7 +389,7 @@ export const OptimizeWizard: React.FC<{
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <Sparkles className="w-4 h-4 text-blue-600" />
-          <span className="font-bold text-slate-800">{fleet ? 'AI Optimize · Semua AP' : 'AI Optimize'}</span>
+          <span className="font-bold text-slate-800">{fleet ? 'Optimasi AI · Semua AP' : 'Optimasi AI'}</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${p.cls}`}>{p.text}</span>
           <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border border-indigo-200 bg-indigo-50 text-indigo-700">
             {compute?.engine ||
@@ -418,7 +418,7 @@ export const OptimizeWizard: React.FC<{
 
       <p className="text-slate-500 mt-1 text-[11px]">
         {fleet
-          ? 'Pilih seluruh armada atau hanya AP tertentu (AP yang tidak dipilih otomatis dikunci agar hasil optimasi sebelumnya tidak tertimpa). Tetap jalan walau halaman ditutup.'
+          ? 'Pilih seluruh AP atau hanya AP tertentu (AP yang tidak dipilih otomatis dikunci agar hasil optimasi sebelumnya tidak tertimpa). Tetap jalan walau halaman ditutup.'
           : 'Cek AP → riwayat → scan WLAN → hitung → kirim ke AP ini. Channel dikunci (dikelola global); yang dikirim hanya TX power & steering.'}
       </p>
 
@@ -669,8 +669,8 @@ export const OptimizeWizard: React.FC<{
                 ? isPartialFleet
                   ? `Optimalkan ${selectedCount} AP Terpilih`
                   : job?.status === 'done'
-                  ? `Optimalkan Ulang Semua AP (${totalFleetCount || 'Armada'})`
-                  : `Optimalkan Semua AP (${totalFleetCount || 'Armada'})`
+                  ? `Optimalkan Ulang Semua AP (${totalFleetCount || 'Semua'})`
+                  : `Optimalkan Semua AP (${totalFleetCount || 'Semua'})`
                 : job?.status === 'done'
                 ? 'Optimalkan Ulang'
                 : 'Optimalkan AP Ini'}

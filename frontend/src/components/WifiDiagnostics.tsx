@@ -174,7 +174,7 @@ export const WifiDiagnostics: React.FC<{
       : d.aps.find((a) => a.id === selectedDevice)?.name || deviceName || selectedDevice;
 
   return (
-    <section aria-label="Diagnostik Wi-Fi Armada" className="space-y-4">
+    <section aria-label="Pemeriksaan Wi-Fi" className="space-y-4">
       {/* Panel 1: Link Quality */}
       <div className="my-card p-5 sm:p-6">
         <div className="flex items-center justify-between gap-3 flex-wrap mb-4">

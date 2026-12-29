@@ -81,7 +81,7 @@ export const AlertModal: React.FC<AlertModalProps> = ({
               <div>
                 <h3 className="text-base font-bold text-slate-900 tracking-tight">{title}</h3>
                 <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                  RSAM NOC • Socket API Port 8728
+                  Wi-Fi RSAM • API Port 8728
                 </p>
               </div>
             </div>

@@ -35,7 +35,7 @@ export const BatchScriptModal: React.FC<BatchScriptModalProps> = ({
   });
 
   const [action, setAction] = useState<'script' | 'dns' | 'ntp' | 'password'>('script');
-  const [scriptText, setScriptText] = useState(':log info "Testing batch execution from RSAM NOC"');
+  const [scriptText, setScriptText] = useState(':log info "Testing batch execution from Wi-Fi RSAM"');
   const [dnsServers, setDnsServers] = useState('192.168.88.1, 1.1.1.1');
   const [ntpServers, setNtpServers] = useState('192.168.88.1, id.pool.ntp.org');
   const [newPassword, setNewPassword] = useState('');
@@ -133,60 +133,83 @@ export const BatchScriptModal: React.FC<BatchScriptModalProps> = ({
     selectedIds.size > 0 ? Math.round((completedCount / selectedIds.size) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-backdrop animate-fade-in">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 glass-backdrop"
+      onClick={() => !running && onClose()}
+    >
       <div
-        className="w-full max-w-4xl glass-modal rounded-2xl overflow-hidden font-mono flex flex-col max-h-[90vh]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Skrip RouterOS Massal"
+        className="w-full max-w-4xl max-h-[92vh] rounded-[28px] bg-[#f2f4f8] border border-[#dfe4ef] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 glass-modal-header">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Terminal className="w-4 h-4 text-indigo-600" />
-            <span>Batch Scripting & Fleet Automation Gateway</span>
+        <div className="px-5 sm:px-6 py-4 bg-white border-b border-[#e6eaf2] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#e8f2fe] text-[#2574db] flex items-center justify-center shrink-0">
+              <Terminal className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-extrabold text-[#11141c] tracking-tight truncate">
+                Skrip Massal
+              </h2>
+              <p className="text-xs text-[#646d7e] truncate mt-0.5">
+                Jalankan perintah RouterOS, ubah DNS/NTP, atau ganti sandi serentak ke banyak AP.
+              </p>
+            </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={running}
-            className="text-slate-400 hover:text-slate-700 p-1 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+            aria-label="Tutup modal Batch Script"
+            className="w-9 h-9 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#475166] hover:text-[#11141c] flex items-center justify-center transition-colors disabled:opacity-50 cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Modal Content */}
-        <div className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-3.5 text-xs">
           {/* Error Banner */}
           {errorBanner && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3 animate-fade-in shadow-xs">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+            <div className="p-3.5 rounded-2xl bg-[#fdecef] border border-[#f5c2cd] text-[#b91c41] text-xs font-medium flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{errorBanner}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setErrorBanner(null)}
-                className="text-rose-400 hover:text-rose-700 p-1 rounded-md transition-colors"
+                aria-label="Tutup peringatan"
+                className="w-7 h-7 rounded-full hover:bg-[#fad8df] flex items-center justify-center transition-colors cursor-pointer shrink-0"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           )}
 
-          {/* Target Router Selection Strip */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Server className="w-4 h-4 text-blue-600" />
-                <span className="font-semibold text-slate-800">
-                  Target Router: <b className="text-blue-600">{selectedIds.size}</b> dari {devices.length} Perangkat
+          {/* Target Router Selection Card */}
+          <div className="my-card p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-[#eef1f6] text-[#3b4459] flex items-center justify-center shrink-0">
+                  <Server className="w-4 h-4" aria-hidden="true" />
                 </span>
+                <div>
+                  <div className="text-sm font-extrabold text-[#11141c]">Target Router</div>
+                  <div className="text-[11px] font-mono text-[#646d7e]">
+                    <strong className="text-[#2574db]">{selectedIds.size}</strong> dari {devices.length} perangkat dipilih
+                  </div>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleSelectAll}
                   disabled={running}
-                  className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-700 hover:text-slate-900 hover:bg-slate-100 text-[11px] font-semibold transition-colors shadow-xs"
+                  className="px-3.5 py-1.5 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#333c4d] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Pilih Semua ({devices.length})
                 </button>
@@ -194,15 +217,15 @@ export const BatchScriptModal: React.FC<BatchScriptModalProps> = ({
                   type="button"
                   onClick={handleClearAll}
                   disabled={running}
-                  className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-500 hover:text-slate-800 hover:bg-slate-100 text-[11px] font-medium transition-colors shadow-xs"
+                  className="px-3.5 py-1.5 rounded-full text-[#646d7e] hover:bg-[#f2f4f8] hover:text-[#11141c] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Kosongkan
                 </button>
               </div>
             </div>
 
-            {/* Target Pills list */}
-            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 bg-white rounded-lg border border-slate-200">
+            {/* Target Pills */}
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2.5 bg-[#f2f4f8] rounded-2xl border border-[#e6eaf2]">
               {devices.map((d) => {
                 const isChecked = selectedIds.has(d.id);
                 return (
@@ -211,230 +234,263 @@ export const BatchScriptModal: React.FC<BatchScriptModalProps> = ({
                     type="button"
                     disabled={running}
                     onClick={() => handleToggleDevice(d.id)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                    className={`px-3 py-1 rounded-full text-[11px] font-mono transition-colors cursor-pointer disabled:opacity-60 ${
                       isChecked
-                        ? 'bg-blue-50 text-blue-700 border-blue-300 font-semibold shadow-xs'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                        ? 'bg-[#d7dfef] text-[#11141c] font-bold border border-[#bec9df]'
+                        : 'bg-white text-[#646d7e] border border-[#e3e7f0] hover:border-[#cfd7e8] hover:text-[#11141c]'
                     }`}
                   >
-                    {d.name} ({d.host})
+                    {d.name} <span className="opacity-65">({d.host})</span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Action Tabs */}
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+          {/* Action Tabs + Inputs Card */}
+          <div className="my-card p-4 sm:p-5 space-y-4">
+            <div className="flex items-center gap-1.5 flex-wrap bg-[#f2f4f8] p-1 rounded-full border border-[#e6eaf2] w-fit max-w-full overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setAction('script')}
                 disabled={running}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
-                  action === 'script' ? 'bg-indigo-50 text-indigo-700 font-bold border border-indigo-200 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  action === 'script'
+                    ? 'bg-[#d7dfef] text-[#11141c] font-bold'
+                    : 'text-[#646d7e] hover:text-[#11141c]'
                 }`}
               >
-                Custom RouterOS Script
+                Custom Script
               </button>
               <button
                 type="button"
                 onClick={() => setAction('dns')}
                 disabled={running}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
-                  action === 'dns' ? 'bg-indigo-50 text-indigo-700 font-bold border border-indigo-200 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  action === 'dns'
+                    ? 'bg-[#d7dfef] text-[#11141c] font-bold'
+                    : 'text-[#646d7e] hover:text-[#11141c]'
                 }`}
               >
-                Update DNS Server
+                Update DNS
               </button>
               <button
                 type="button"
                 onClick={() => setAction('ntp')}
                 disabled={running}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
-                  action === 'ntp' ? 'bg-indigo-50 text-indigo-700 font-bold border border-indigo-200 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  action === 'ntp'
+                    ? 'bg-[#d7dfef] text-[#11141c] font-bold'
+                    : 'text-[#646d7e] hover:text-[#11141c]'
                 }`}
               >
-                Update NTP Client
+                Update NTP
               </button>
               <button
                 type="button"
                 onClick={() => setAction('password')}
                 disabled={running}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
-                  action === 'password' ? 'bg-rose-50 text-rose-700 font-bold border border-rose-200 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  action === 'password'
+                    ? 'bg-[#fdecef] text-[#c22548] font-bold'
+                    : 'text-[#646d7e] hover:text-[#c22548]'
                 }`}
               >
                 Rotasi Password Admin
               </button>
             </div>
 
-            {/* Tab Inputs */}
             {action === 'script' && (
-              <div className="space-y-1.5">
-                <label className="text-slate-700 font-semibold flex justify-between">
-                  <span>Isi Script RouterOS (CLI)</span>
-                  <span className="text-[10px] text-slate-500 font-sans">
-                    Script akan diinject sementara ke /system/script lalu dihapus setelah eksekusi
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#333c4d]">Isi Script RouterOS (CLI)</label>
+                  <span className="text-[11px] text-[#646d7e]">
+                    Inject sementara ke <code className="font-mono text-[#333c4d]">/system/script</code> lalu dihapus otomatis
                   </span>
-                </label>
+                </div>
                 <textarea
                   rows={4}
                   value={scriptText}
                   onChange={(e) => setScriptText(e.target.value)}
                   disabled={running}
                   placeholder=":log info 'Executing batch commands...'"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 shadow-xs"
+                  className="w-full bg-[#f4f6fa] border border-[#dfe4ef] rounded-2xl p-3.5 text-xs font-mono text-[#11141c] focus:bg-white focus:outline-none focus:border-[#4a5568]"
                 />
               </div>
             )}
 
             {action === 'dns' && (
-              <div className="space-y-1.5">
-                <label className="text-slate-700 font-semibold">Server DNS (pisahkan dengan koma)</label>
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-[#333c4d] block">
+                  Server DNS (pisahkan dengan koma)
+                </label>
                 <input
                   type="text"
                   value={dnsServers}
                   onChange={(e) => setDnsServers(e.target.value)}
                   disabled={running}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500"
+                  className="w-full bg-[#f4f6fa] border border-[#dfe4ef] rounded-full px-4 py-2.5 text-xs font-mono text-[#11141c] focus:bg-white focus:outline-none focus:border-[#4a5568]"
                 />
               </div>
             )}
 
             {action === 'ntp' && (
-              <div className="space-y-1.5">
-                <label className="text-slate-700 font-semibold">Server NTP (pisahkan dengan koma)</label>
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-[#333c4d] block">
+                  Server NTP (pisahkan dengan koma)
+                </label>
                 <input
                   type="text"
                   value={ntpServers}
                   onChange={(e) => setNtpServers(e.target.value)}
                   disabled={running}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500"
+                  className="w-full bg-[#f4f6fa] border border-[#dfe4ef] rounded-full px-4 py-2.5 text-xs font-mono text-[#11141c] focus:bg-white focus:outline-none focus:border-[#4a5568]"
                 />
               </div>
             )}
 
             {action === 'password' && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-2">
-                <div className="flex items-center gap-2 text-rose-700 font-semibold">
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                  <span>Perhatian: Rotasi Password User 'admin' Serentak</span>
+              <div className="p-4 bg-[#fdecef] border border-[#f5c2cd] rounded-2xl space-y-2.5">
+                <div className="flex items-center gap-2 text-[#b91c41] font-extrabold text-xs">
+                  <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Perhatian: Rotasi Password User &apos;admin&apos; Serentak</span>
                 </div>
-                <p className="text-[11px] text-rose-800/80 font-sans">
-                  Backend akan memperbarui password user 'admin' pada seluruh router yang dipilih via socket user 'API', kemudian menguji verifikasi login baru dan otomatis menyinkronkan password baru ke file <code>devices.json</code>.
+                <p className="text-[11px] text-[#8c1d38] leading-relaxed">
+                  Backend memperbarui password user <code className="font-mono font-bold">admin</code> pada seluruh router terpilih via socket user <code className="font-mono font-bold">API</code>, menguji login baru, lalu otomatis menyinkronkan ke <code className="font-mono font-bold">devices.json</code>.
                 </p>
-                <div className="pt-1">
-                  <input
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    disabled={running}
-                    placeholder="Masukkan Password Baru User Admin..."
-                    className="w-full bg-white border border-rose-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:border-rose-500"
-                  />
-                </div>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  disabled={running}
+                  placeholder="Masukkan Password Baru User Admin..."
+                  className="w-full bg-white border border-[#f0b4c2] rounded-full px-4 py-2.5 text-xs font-mono text-[#11141c] focus:outline-none focus:border-[#d9385a]"
+                />
               </div>
             )}
           </div>
 
-          {/* Safety Confirmation */}
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-3">
-            <label className="flex items-center gap-2 cursor-pointer text-slate-800 text-xs font-medium">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
-                disabled={running}
-                className="w-4 h-4 rounded border-amber-400 text-amber-600 focus:ring-0 accent-amber-600"
-              />
-              <span>
-                Saya mengonfirmasi untuk mengeksekusi aksi ini serentak ke <b>{selectedIds.size} router</b>
-              </span>
-            </label>
+          {/* Live Execution Progress & Stream List Cards */}
+          {progressArray.length > 0 && (
+            <div className="my-card p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-extrabold text-[#11141c]">Progress Eksekusi Perangkat</span>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#e8f2fe] text-[#2574db] font-mono font-bold tabular-nums">
+                  {completedCount} / {selectedIds.size} ({percentComplete}%)
+                </span>
+              </div>
 
+              {/* Segmented Pill Progress Bar */}
+              <div className="flex items-center gap-1.5 h-2.5">
+                <div
+                  className="h-full rounded-full bg-[#2e3748] transition-all duration-300"
+                  style={{ width: `${Math.max(percentComplete > 0 ? 6 : 0, percentComplete)}%` }}
+                />
+                {percentComplete < 100 && <div className="flex-1 h-full rounded-full bg-[#d7dfef]" />}
+              </div>
+
+              <div className="max-h-60 overflow-y-auto space-y-2 pr-0.5">
+                {progressArray.map((p) => {
+                  const isOk = p.status === 'ok';
+                  const isFailed = p.status === 'failed';
+                  const isPending = p.status === 'pending';
+
+                  return (
+                    <div
+                      key={p.device_id}
+                      className="rounded-2xl px-3.5 py-2.5 bg-[#f6f8fc] border border-[#ebeff5] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            isOk
+                              ? 'bg-[#e6f7f1] text-[#0e9f77]'
+                              : isFailed
+                              ? 'bg-[#fdecef] text-[#d9385a]'
+                              : 'bg-[#eef1f6] text-[#646d7e]'
+                          }`}
+                        >
+                          {isOk ? (
+                            <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                          ) : isFailed ? (
+                            <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <Clock className="w-4 h-4" aria-hidden="true" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-[#11141c] truncate">{p.name}</div>
+                          <div className="text-[11px] font-mono text-[#646d7e]">{p.host}</div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 min-w-0 max-w-full sm:max-w-[55%] ml-auto">
+                        {(p.output || p.error) && (
+                          <span
+                            className={`text-[11px] font-mono truncate ${
+                              p.output ? 'text-[#0b805f]' : 'text-[#c22548]'
+                            }`}
+                            title={p.output || p.error}
+                          >
+                            {p.output || p.error}
+                          </span>
+                        )}
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold shrink-0 ${
+                            isOk
+                              ? 'bg-[#e6f7f1] text-[#0b805f]'
+                              : isFailed
+                              ? 'bg-[#fdecef] text-[#c22548]'
+                              : 'bg-[#eef1f6] text-[#646d7e]'
+                          }`}
+                        >
+                          {isOk ? 'Sukses' : isFailed ? 'Gagal' : 'Menunggu'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer Safety Confirmation + Primary Pill CTA */}
+        <div className="px-5 sm:px-6 py-3.5 bg-white border-t border-[#e6eaf2] flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <label className="flex items-center gap-2.5 cursor-pointer text-[#333c4d] text-xs font-medium select-none">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+              disabled={running}
+              className="w-4 h-4 rounded accent-[#2e3748] shrink-0"
+            />
+            <span>
+              Konfirmasi eksekusi serentak ke <b>{selectedIds.size} router</b>
+            </span>
+          </label>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={running}
+              className="px-4 py-2 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#333c4d] text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Tutup
+            </button>
             <button
               type="button"
               onClick={handleRunBatch}
               disabled={running || !confirmed || selectedIds.size === 0}
-              className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold rounded-xl text-xs transition-all shadow-sm shadow-indigo-500/20 shrink-0 cursor-pointer"
+              className="my-pill-dark flex items-center gap-2 px-5 py-2 text-xs cursor-pointer disabled:opacity-40"
             >
-              <Play className={`w-3.5 h-3.5 ${running ? 'animate-spin' : ''}`} />
-              <span>{running ? `Menjalankan (${completedCount}/${selectedIds.size})...` : 'Jalankan Batch Sekarang'}</span>
+              <Play className={`w-3.5 h-3.5 ${running ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>
+                {running ? `Menjalankan (${completedCount}/${selectedIds.size})...` : 'Jalankan Batch'}
+              </span>
             </button>
           </div>
-
-          {/* Progress Bar & Live Execution Stream Table */}
-          {progressArray.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-slate-200">
-              <div className="flex items-center justify-between text-xs font-mono">
-                <span className="text-slate-600 font-medium">Progress Eksekusi Perangkat:</span>
-                <span className="font-bold text-blue-600">
-                  {completedCount} / {selectedIds.size} Selesai ({percentComplete}%)
-                </span>
-              </div>
-              <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-blue-600 to-indigo-600 transition-all duration-300"
-                  style={{ width: `${percentComplete}%` }}
-                />
-              </div>
-
-              {/* Status Table */}
-              <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl bg-white shadow-xs">
-                <table className="w-full text-left text-xs font-mono">
-                  <thead className="bg-slate-50 text-slate-600 text-[10px] uppercase border-b border-slate-200 sticky top-0">
-                    <tr>
-                      <th className="py-2.5 px-3 font-semibold">Router</th>
-                      <th className="py-2.5 px-3 font-semibold">Host IP</th>
-                      <th className="py-2.5 px-3 font-semibold">Status</th>
-                      <th className="py-2.5 px-3 font-semibold">Output / Log</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-slate-700">
-                    {progressArray.map((p) => {
-                      const isOk = p.status === 'ok';
-                      const isFailed = p.status === 'failed';
-                      const isPending = p.status === 'pending';
-
-                      return (
-                        <tr key={p.device_id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-2 px-3 font-semibold text-slate-900">{p.name}</td>
-                          <td className="py-2 px-3 text-slate-500">{p.host}</td>
-                          <td className="py-2 px-3">
-                            {isOk && (
-                              <span className="text-emerald-700 font-semibold flex items-center gap-1 text-[11px]">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Sukses
-                              </span>
-                            )}
-                            {isFailed && (
-                              <span className="text-rose-700 font-semibold flex items-center gap-1 text-[11px]">
-                                <AlertTriangle className="w-3.5 h-3.5 text-rose-600" /> Gagal
-                              </span>
-                            )}
-                            {isPending && (
-                              <span className="text-slate-500 flex items-center gap-1 text-[11px]">
-                                <Clock className="w-3.5 h-3.5 text-slate-400" /> Menunggu...
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-slate-600">
-                            {p.output ? (
-                              <span className="text-emerald-700 font-medium">{p.output}</span>
-                            ) : p.error ? (
-                              <span className="text-rose-700 font-medium">{p.error}</span>
-                            ) : (
-                              '-'
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

@@ -9,6 +9,9 @@ import {
   ArrowLeftRight,
   ChevronDown,
   Radar,
+  CheckCircle2,
+  GitFork,
+  Layers,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { FleetDevice } from '../types';
@@ -49,7 +52,7 @@ export const FleetRfDistanceModal: React.FC<FleetRfDistanceModalProps> = ({
       const res = await api.getFleetRfDistances({ band, env, window_h: 168 });
       setData(res);
     } catch (err: any) {
-      setError(err?.message || 'Gagal memuat estimasi jarak RF antar-AP');
+      setError(err?.message || 'Gagal memuat perkiraan jarak antar-AP');
     } finally {
       setLoading(false);
     }
@@ -113,10 +116,10 @@ export const FleetRfDistanceModal: React.FC<FleetRfDistanceModalProps> = ({
     const label = target?.name || scanTargetId;
     const res = await runAction(
       {
-        loadingTitle: 'Memindai Tetangga RF...',
-        loadingMessage: `Menjalankan scan RF pada "${label}" (2.4 & 5 GHz ~10 detik) untuk menghitung jarak AP tetangga...`,
-        successTitle: 'Scan RF Selesai!',
-        errorTitle: 'Gagal Memindai RF',
+        loadingTitle: 'Memindai AP Tetangga...',
+        loadingMessage: `Menjalankan pemindaian sinyal pada "${label}" (2.4 & 5 GHz ~10 detik) untuk memperkirakan jarak AP sekitar...`,
+        successTitle: 'Pemindaian Selesai!',
+        errorTitle: 'Gagal Memindai AP',
       },
       async () => {
         const scanRes = await api.scanFleetRfDistances({
@@ -139,48 +142,58 @@ export const FleetRfDistanceModal: React.FC<FleetRfDistanceModalProps> = ({
   if (!isOpen) return null;
 
   const proxBadge = (prox: 'too_close' | 'ideal' | 'far') => {
-    if (prox === 'too_close')
+    if (prox === 'too_close') {
       return {
         label: 'Terlalu Dekat',
-        cls: 'bg-rose-50 text-rose-700 border-rose-200',
+        cls: 'bg-[#fdecef] text-[#c22548] border-[#f5c2cd]',
       };
-    if (prox === 'ideal')
+    }
+    if (prox === 'ideal') {
       return {
         label: 'Ideal',
-        cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        cls: 'bg-[#e6f7f1] text-[#0b805f] border-[#bce8d8]',
       };
+    }
     return {
       label: 'Jauh / Terhalang',
-      cls: 'bg-slate-100 text-slate-600 border-slate-200',
+      cls: 'bg-[#eef1f6] text-[#475166] border-[#dfe4ef]',
     };
   };
 
+  const toggleProxFilter = (next: ProxFilter) => {
+    setProxFilter((prev) => (prev === next ? 'all' : next));
+  };
+
   const onlineDevices = fleet.filter((d) => d.online);
+  const coveragePct =
+    data && data.summary.total_devices > 0
+      ? Math.round((data.summary.scanned_devices / data.summary.total_devices) * 100)
+      : 0;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 glass-backdrop"
       onClick={() => actionProgress.status === 'idle' && onClose()}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Estimasi Jarak & Tetangga RF Antar-AP"
+        aria-label="Jarak dan Tetangga AP"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-6xl max-h-[90vh] glass-modal rounded-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-6xl max-h-[92vh] rounded-[28px] bg-[#f2f4f8] border border-[#dfe4ef] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-3 glass-modal-header flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-md bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
-              <Ruler className="w-4 h-4" aria-hidden="true" />
+        <div className="px-5 sm:px-6 py-4 bg-white border-b border-[#e6eaf2] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#eef1f6] text-[#475166] flex items-center justify-center shrink-0">
+              <Ruler className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 font-mono truncate">
-                Estimasi Jarak &amp; Tetangga RF Antar-AP
+              <h2 className="text-base font-extrabold text-[#11141c] tracking-tight truncate">
+                Jarak &amp; Tetangga AP
               </h2>
-              <p className="text-[11px] text-slate-500 truncate">
-                Dihitung otomatis dari RSSI scan RF antar-AP (Log-Distance Path Loss) tanpa perlu input koordinat denah.
+              <p className="text-xs text-[#646d7e] truncate mt-0.5">
+                Perkiraan jarak antar-AP otomatis dari kekuatan sinyal tanpa perlu atur koordinat denah.
               </p>
             </div>
           </div>
@@ -189,371 +202,562 @@ export const FleetRfDistanceModal: React.FC<FleetRfDistanceModalProps> = ({
               type="button"
               onClick={loadData}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-mono text-slate-700"
-              title="Muat ulang data jarak RF"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#333c4d] text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              title="Muat ulang data jarak AP"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-blue-600' : ''}`} aria-hidden="true" />
-              <span>Muat Ulang</span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#2574db]' : ''}`}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">Muat Ulang</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Tutup jendela estimasi jarak AP"
-              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors"
+              aria-label="Tutup jendela jarak AP"
+              className="w-9 h-9 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#475166] hover:text-[#11141c] flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        {/* Summary Telemetry Strip */}
-        {data && (
-          <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 divide-x divide-slate-200 border-b border-slate-200 bg-white shrink-0 text-xs font-mono">
-            <div className="px-4 py-2.5">
-              <div className="text-[10px] text-slate-500 uppercase">Pasangan AP Terdeteksi</div>
-              <div className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
-                {data.summary.total_pairs}
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-3.5 text-xs">
+          {/* Error Banner */}
+          {error && (
+            <div className="p-3.5 rounded-2xl bg-[#fdecef] border border-[#f5c2cd] text-[#b91c41] text-xs font-medium flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{error}</span>
               </div>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                aria-label="Tutup peringatan"
+                className="w-7 h-7 rounded-full hover:bg-[#fad8df] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
             </div>
-            <div className={`px-4 py-2.5 ${data.summary.too_close_pairs > 0 ? 'bg-rose-50/40' : ''}`}>
-              <div className="text-[10px] text-slate-500 uppercase">Terlalu Dekat (&lt;7 m)</div>
-              <div className="text-base font-bold text-rose-700 tabular-nums mt-0.5">
-                {data.summary.too_close_pairs}
-              </div>
-            </div>
-            <div className="px-4 py-2.5">
-              <div className="text-[10px] text-slate-500 uppercase">Jarak Ideal (7–18 m)</div>
-              <div className="text-base font-bold text-emerald-700 tabular-nums mt-0.5">
-                {data.summary.ideal_pairs}
-              </div>
-            </div>
-            <div className={`px-4 py-2.5 ${data.summary.co_channel_pairs > 0 ? 'bg-amber-50/40' : ''}`}>
-              <div className="text-[10px] text-slate-500 uppercase">Konflik Co-Channel</div>
-              <div className="text-base font-bold text-amber-700 tabular-nums mt-0.5">
-                {data.summary.co_channel_pairs}
-              </div>
-            </div>
-            <div className="col-span-2 sm:col-span-1 px-4 py-2.5">
-              <div className="text-[10px] text-slate-500 uppercase">Cakupan Scan AP</div>
-              <div className="text-base font-bold text-blue-700 tabular-nums mt-0.5">
-                {data.summary.scanned_devices} / {data.summary.total_devices}
-              </div>
-            </div>
-          </div>
-        )}
+          )}
 
-        {/* Controls & Calibration Strip */}
-        <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Search */}
-            <div className="relative w-52">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" aria-hidden="true" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari nama AP / IP..."
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-800 placeholder:text-slate-400 focus:border-blue-600"
-              />
-            </div>
+          {/* Summary Stat Bento Tiles (clickable quick filters) */}
+          {data && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setProxFilter('all')}
+                className={`my-card-hover p-3.5 sm:p-4 text-left flex items-center gap-3 cursor-pointer ${
+                  proxFilter === 'all' ? 'border-[#9ec5f8] bg-[#f4f9ff]' : ''
+                }`}
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#eef1f6] text-[#3b4459] flex items-center justify-center shrink-0">
+                  <Layers className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-lg font-extrabold text-[#11141c] tabular-nums leading-none">
+                    {data.summary.total_pairs}
+                  </div>
+                  <div className="text-[11px] text-[#646d7e] font-medium mt-1 truncate">
+                    Pasangan Terdeteksi
+                  </div>
+                </div>
+              </button>
 
-            {/* Band selector */}
-            <div className="flex items-center p-0.5 bg-slate-200/70 rounded-md border border-slate-200 text-[11px] font-mono">
-              {(['all', '2g', '5g'] as BandFilter[]).map((b) => (
-                <button
-                  key={b}
-                  type="button"
-                  onClick={() => setBand(b)}
-                  className={`px-2 py-1 rounded transition-colors ${
-                    band === b ? 'bg-white text-slate-900 font-bold border border-slate-200' : 'text-slate-600 hover:text-slate-900 border border-transparent'
+              <button
+                type="button"
+                onClick={() => toggleProxFilter('too_close')}
+                className={`my-card-hover p-3.5 sm:p-4 text-left flex items-center gap-3 cursor-pointer ${
+                  proxFilter === 'too_close' ? 'border-[#e79aad] bg-[#fff5f7]' : ''
+                }`}
+              >
+                <span
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    data.summary.too_close_pairs > 0
+                      ? 'bg-[#fdecef] text-[#d9385a]'
+                      : 'bg-[#eef1f6] text-[#3b4459]'
                   }`}
                 >
-                  {b === 'all' ? 'Semua' : b === '2g' ? '2.4 GHz' : '5 GHz'}
-                </button>
-              ))}
-            </div>
+                  <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div
+                    className={`text-lg font-extrabold tabular-nums leading-none ${
+                      data.summary.too_close_pairs > 0 ? 'text-[#c22548]' : 'text-[#11141c]'
+                    }`}
+                  >
+                    {data.summary.too_close_pairs}
+                  </div>
+                  <div className="text-[11px] text-[#646d7e] font-medium mt-1 truncate">
+                    Terlalu Dekat (&lt;7 m)
+                  </div>
+                </div>
+              </button>
 
-            {/* Environment path-loss calibration */}
-            <select
-              value={env}
-              onChange={(e) => setEnv(e.target.value as EnvProfile)}
-              aria-label="Kalibrasi redaman dinding gedung"
-              className="px-2.5 py-1.5 text-[11px] font-mono bg-white border border-slate-300 rounded-md text-slate-800"
-              title="Kalibrasi eksponen redaman gedung (Path Loss Exponent n)"
-            >
-              <option value="corridor">Koridor Terbuka (n = 2.4)</option>
-              <option value="hospital">Gedung RS Bertembok (n = 3.0)</option>
-              <option value="heavy_wall">Tembok Beton Tebal (n = 3.5)</option>
-            </select>
-
-            {/* Proximity filter */}
-            <select
-              value={proxFilter}
-              onChange={(e) => setProxFilter(e.target.value as ProxFilter)}
-              aria-label="Filter kedekatan jarak AP"
-              className="px-2.5 py-1.5 text-[11px] font-mono bg-white border border-slate-300 rounded-md text-slate-800"
-            >
-              <option value="all">Semua Status Jarak</option>
-              <option value="too_close">Terlalu Dekat (&lt;7 m)</option>
-              <option value="co_channel">Konflik Co-Channel</option>
-              <option value="ideal">Ideal (7–18 m)</option>
-              <option value="far">Jauh (&gt;18 m)</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* View switch */}
-            <div className="flex items-center p-0.5 bg-slate-200/70 rounded-md border border-slate-200 text-[11px] font-mono">
               <button
                 type="button"
-                onClick={() => setViewTab('pairs')}
-                className={`px-2.5 py-1 rounded transition-colors ${
-                  viewTab === 'pairs' ? 'bg-white text-blue-700 font-bold border border-slate-200' : 'text-slate-600 border border-transparent'
+                onClick={() => toggleProxFilter('ideal')}
+                className={`my-card-hover p-3.5 sm:p-4 text-left flex items-center gap-3 cursor-pointer ${
+                  proxFilter === 'ideal' ? 'border-[#8fd5bd] bg-[#f2fbf7]' : ''
                 }`}
               >
-                Pasangan AP ({filteredPairs.length})
+                <span className="w-9 h-9 rounded-xl bg-[#e6f7f1] text-[#0e9f77] flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-lg font-extrabold text-[#0b805f] tabular-nums leading-none">
+                    {data.summary.ideal_pairs}
+                  </div>
+                  <div className="text-[11px] text-[#646d7e] font-medium mt-1 truncate">
+                    Jarak Ideal (7–18 m)
+                  </div>
+                </div>
               </button>
+
               <button
                 type="button"
-                onClick={() => setViewTab('per_ap')}
-                className={`px-2.5 py-1 rounded transition-colors ${
-                  viewTab === 'per_ap' ? 'bg-white text-blue-700 font-bold border border-slate-200' : 'text-slate-600 border border-transparent'
+                onClick={() => toggleProxFilter('co_channel')}
+                className={`my-card-hover p-3.5 sm:p-4 text-left flex items-center gap-3 cursor-pointer ${
+                  proxFilter === 'co_channel' ? 'border-[#e6ba71] bg-[#fffbf0]' : ''
                 }`}
               >
-                Per AP ({filteredPerAp.length})
+                <span
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    data.summary.co_channel_pairs > 0
+                      ? 'bg-[#fef5e6] text-[#c97a12]'
+                      : 'bg-[#eef1f6] text-[#3b4459]'
+                  }`}
+                >
+                  <GitFork className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div
+                    className={`text-lg font-extrabold tabular-nums leading-none ${
+                      data.summary.co_channel_pairs > 0 ? 'text-[#b46808]' : 'text-[#11141c]'
+                    }`}
+                  >
+                    {data.summary.co_channel_pairs}
+                  </div>
+                  <div className="text-[11px] text-[#646d7e] font-medium mt-1 truncate">
+                    Bentrok Channel
+                  </div>
+                </div>
               </button>
-            </div>
 
-            {/* Quick scan 1 AP on-demand */}
-            <div className="flex items-center gap-1">
-              <select
-                value={scanTargetId}
-                onChange={(e) => setScanTargetId(e.target.value)}
-                aria-label="Pilih AP untuk scan RF on-demand"
-                className="px-2 py-1.5 text-[11px] font-mono bg-white border border-slate-300 rounded-md text-slate-700 max-w-[180px]"
-              >
-                <option value="">Pindai 1 AP...</option>
-                {onlineDevices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={handleScanOne}
-                disabled={!scanTargetId}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-[11px] font-mono font-semibold"
-                title="Scan RF live untuk memperbarui daftar tetangga AP terpilih"
-              >
-                <Radar className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Scan</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto">
-          {error && (
-            <div className="m-4 p-3 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-xs font-mono flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{error}</span>
+              <div className="my-card p-3.5 sm:p-4 flex items-center gap-3 col-span-2 sm:col-span-1">
+                <span className="w-9 h-9 rounded-xl bg-[#e8f2fe] text-[#2574db] flex items-center justify-center shrink-0">
+                  <Radar className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-1">
+                    <span className="text-lg font-extrabold text-[#11141c] tabular-nums leading-none">
+                      {data.summary.scanned_devices}
+                      <span className="text-xs font-semibold text-[#646d7e]">
+                        /{data.summary.total_devices}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-[#2574db]">
+                      {coveragePct}%
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#646d7e] font-medium mt-1 truncate">
+                    AP Sudah Dipindai
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
-          {loading && !data ? (
-            <div className="py-16 text-center text-xs font-mono text-slate-500">
-              <RefreshCw className="w-5 h-5 mx-auto mb-2 animate-spin text-blue-600" aria-hidden="true" />
-              Menghitung estimasi jarak antar-AP dari riwayat scan RF...
-            </div>
-          ) : viewTab === 'pairs' ? (
-            filteredPairs.length === 0 ? (
-              <div className="py-16 text-center text-xs font-mono text-slate-500">
-                Belum ada pasangan AP yang cocok dengan filter. Gunakan "Scan" atau jalankan AI Optimize agar data scan RF terisi.
+          {/* Controls & Calibration Card */}
+          <div className="my-card p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              {/* Left: Search + Band + Calibration */}
+              <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+                <div className="relative flex-1 min-w-[180px] max-w-xs">
+                  <Search
+                    className="w-3.5 h-3.5 text-[#8b95a7] absolute left-3.5 top-2.5"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Cari nama AP atau IP..."
+                    className="w-full pl-9 pr-3.5 py-2 text-xs font-mono bg-[#f2f4f8] border border-[#e3e7f0] focus:border-[#4a5568] focus:bg-white rounded-full text-[#11141c] placeholder:text-[#8b95a7] placeholder:font-sans focus:outline-none transition-colors"
+                  />
+                </div>
+
+                {/* Band Pill Selector */}
+                <div className="inline-flex items-center p-1 bg-[#f2f4f8] rounded-full border border-[#e6eaf2] text-[11px] font-semibold">
+                  {(['all', '2g', '5g'] as BandFilter[]).map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => setBand(b)}
+                      className={`px-3 py-1 rounded-full transition-colors cursor-pointer ${
+                        band === b
+                          ? 'bg-white text-[#11141c] font-bold shadow-xs'
+                          : 'text-[#646d7e] hover:text-[#11141c]'
+                      }`}
+                    >
+                      {b === 'all' ? 'Semua' : b === '2g' ? '2.4 GHz' : '5 GHz'}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Environment Path-Loss Calibration */}
+                <select
+                  value={env}
+                  onChange={(e) => setEnv(e.target.value as EnvProfile)}
+                  aria-label="Jenis ruangan untuk perkiraan jarak"
+                  title="Penyesuaian redaman dinding gedung"
+                  className="px-3.5 py-2 text-xs font-semibold bg-[#f2f4f8] border border-[#e3e7f0] focus:border-[#4a5568] focus:bg-white rounded-full text-[#333c4d] cursor-pointer focus:outline-none transition-colors"
+                >
+                  <option value="corridor">Koridor Terbuka (n=2.4)</option>
+                  <option value="hospital">Gedung Bertembok (n=3.0)</option>
+                  <option value="heavy_wall">Beton Tebal (n=3.5)</option>
+                </select>
+
+                {/* Status Filter */}
+                <select
+                  value={proxFilter}
+                  onChange={(e) => setProxFilter(e.target.value as ProxFilter)}
+                  aria-label="Filter status jarak AP"
+                  className="px-3.5 py-2 text-xs font-semibold bg-[#f2f4f8] border border-[#e3e7f0] focus:border-[#4a5568] focus:bg-white rounded-full text-[#333c4d] cursor-pointer focus:outline-none transition-colors"
+                >
+                  <option value="all">Semua Status</option>
+                  <option value="too_close">Terlalu Dekat (&lt;7 m)</option>
+                  <option value="co_channel">Bentrok Channel</option>
+                  <option value="ideal">Ideal (7–18 m)</option>
+                  <option value="far">Jauh (&gt;18 m)</option>
+                </select>
               </div>
-            ) : (
-              <table className="w-full text-left text-xs font-mono">
-                <thead className="sticky top-0 bg-slate-50 text-slate-500 text-[10px] uppercase border-b border-slate-200 z-10">
-                  <tr>
-                    <th className="py-2.5 pl-4 pr-2">AP A</th>
-                    <th className="py-2.5 px-2">AP B (Tetangga)</th>
-                    <th className="py-2.5 px-2">Band &amp; Kanal</th>
-                    <th className="py-2.5 px-2">Sinyal Antar-AP</th>
-                    <th className="py-2.5 px-2 text-right">Estimasi Jarak</th>
-                    <th className="py-2.5 pl-2 pr-4 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/70">
-                  {filteredPairs.map((p, idx) => {
-                    const badge = proxBadge(p.proximity);
-                    return (
-                      <tr
-                        key={`${p.ap_a_id}-${p.ap_b_id}-${p.band}-${idx}`}
-                        className={`transition-colors ${
-                          p.proximity === 'too_close'
-                            ? 'bg-rose-50/25 hover:bg-rose-50/50'
-                            : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        <td className="py-2.5 pl-4 pr-2">
-                          <div className="font-bold text-slate-900">{p.ap_a_name}</div>
-                          <div className="text-[10px] text-slate-500">{p.ap_a_host}</div>
-                        </td>
-                        <td className="py-2.5 px-2">
-                          <div className="font-bold text-slate-900">{p.ap_b_name}</div>
-                          <div className="text-[10px] text-slate-500">{p.ap_b_host}</div>
-                        </td>
-                        <td className="py-2.5 px-2 whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                p.band === '5g'
-                                  ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                  : 'bg-slate-100 text-slate-700 border-slate-200'
-                              }`}
-                            >
-                              {p.band === '5g' ? '5 GHz' : '2.4 GHz'}
-                            </span>
-                            <span className="text-[11px] text-slate-600">{p.channel_label}</span>
-                          </div>
-                          {p.co_channel && (
-                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                              Co-Channel
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
-                          <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                            <span>{p.rssi_dbm} dBm</span>
-                            {p.bidirectional && (
-                              <span
-                                className="inline-flex items-center text-[9.5px] px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                title={`Saling mendengar 2 arah: A→B ${p.rssi_ab} dBm, B→A ${p.rssi_ba} dBm`}
-                              >
-                                <ArrowLeftRight className="w-2.5 h-2.5" aria-hidden="true" />
-                              </span>
-                            )}
-                          </div>
-                          {p.bidirectional && (
-                            <div className="text-[10px] text-slate-400">
-                              {p.rssi_ab} / {p.rssi_ba} dBm
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-2 text-right whitespace-nowrap tabular-nums">
-                          <span
-                            className={`text-sm font-bold ${
+            </div>
+
+            {/* Bottom Toolbar: View Switch + On-demand Single AP Scan */}
+            <div className="pt-2.5 border-t border-[#ebeff5] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="inline-flex items-center p-1 bg-[#f2f4f8] rounded-full border border-[#e6eaf2] text-xs font-semibold self-start">
+                <button
+                  type="button"
+                  onClick={() => setViewTab('pairs')}
+                  className={`px-3.5 py-1.5 rounded-full transition-colors cursor-pointer ${
+                    viewTab === 'pairs'
+                      ? 'bg-white text-[#11141c] font-bold shadow-xs'
+                      : 'text-[#646d7e] hover:text-[#11141c]'
+                  }`}
+                >
+                  Pasangan AP ({filteredPairs.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab('per_ap')}
+                  className={`px-3.5 py-1.5 rounded-full transition-colors cursor-pointer ${
+                    viewTab === 'per_ap'
+                      ? 'bg-white text-[#11141c] font-bold shadow-xs'
+                      : 'text-[#646d7e] hover:text-[#11141c]'
+                  }`}
+                >
+                  Per AP ({filteredPerAp.length})
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={scanTargetId}
+                  onChange={(e) => setScanTargetId(e.target.value)}
+                  aria-label="Pilih AP untuk dipindai ulang"
+                  className="px-3.5 py-2 text-xs font-mono bg-[#f2f4f8] border border-[#e3e7f0] focus:border-[#4a5568] focus:bg-white rounded-full text-[#333c4d] max-w-[220px] truncate cursor-pointer focus:outline-none transition-colors"
+                >
+                  <option value="">Pilih 1 AP untuk dipindai...</option>
+                  {onlineDevices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleScanOne}
+                  disabled={!scanTargetId}
+                  className="my-pill-dark inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold disabled:opacity-40 cursor-pointer"
+                  title="Pindai sinyal langsung untuk memperbarui tetangga AP terpilih"
+                >
+                  <Radar className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pindai AP</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Data List Card */}
+          <div className="my-card overflow-hidden">
+            {loading && !data ? (
+              <div className="py-16 text-center text-xs text-[#646d7e] font-medium">
+                <RefreshCw
+                  className="w-5 h-5 mx-auto mb-2.5 animate-spin text-[#2574db]"
+                  aria-hidden="true"
+                />
+                Menghitung perkiraan jarak antar-AP dari riwayat pemindaian...
+              </div>
+            ) : viewTab === 'pairs' ? (
+              filteredPairs.length === 0 ? (
+                <div className="py-16 px-4 text-center space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-[#eef1f6] text-[#646d7e] flex items-center justify-center mx-auto mb-2">
+                    <Ruler className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div className="text-sm font-bold text-[#11141c]">
+                    Belum ada pasangan AP yang cocok
+                  </div>
+                  <p className="text-xs text-[#646d7e] max-w-md mx-auto">
+                    Coba ubah filter di atas, gunakan tombol <b>Pindai AP</b>, atau jalankan <b>Optimasi AI</b> agar data tetangga AP terisi.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#f7f8fb] text-[#646d7e] text-[10.5px] font-bold uppercase tracking-wider border-b border-[#ebeff5]">
+                      <tr>
+                        <th className="py-3 pl-5 pr-3">AP A</th>
+                        <th className="py-3 px-3">AP B (Tetangga)</th>
+                        <th className="py-3 px-3">Band &amp; Channel</th>
+                        <th className="py-3 px-3">Sinyal Antar-AP</th>
+                        <th className="py-3 px-3 text-right">Perkiraan Jarak</th>
+                        <th className="py-3 pl-3 pr-5 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#ebeff5]">
+                      {filteredPairs.map((p, idx) => {
+                        const badge = proxBadge(p.proximity);
+                        return (
+                          <tr
+                            key={`${p.ap_a_id}-${p.ap_b_id}-${p.band}-${idx}`}
+                            className={`transition-colors ${
                               p.proximity === 'too_close'
-                                ? 'text-rose-700'
-                                : p.proximity === 'ideal'
-                                ? 'text-emerald-700'
-                                : 'text-slate-600'
+                                ? 'bg-[#fff7f9] hover:bg-[#fdecef]/60'
+                                : 'hover:bg-[#f7f8fb]'
                             }`}
                           >
-                            ~{p.distance_m} m
-                          </span>
-                        </td>
-                        <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${badge.cls}`}>
-                            {badge.label}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )
-          ) : (
-            <div className="divide-y divide-slate-200">
-              {filteredPerAp.map((ap) => {
-                const isOpenRow = expandedAp === ap.device_id;
-                const nearestBadge = ap.nearest ? proxBadge(ap.nearest.proximity) : null;
-                return (
-                  <div key={ap.device_id} className="bg-white">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedAp(isOpenRow ? null : ap.device_id)}
-                      className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left text-xs font-mono hover:bg-slate-50 transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Radio className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />
-                        <div className="min-w-0">
-                          <div className="font-bold text-slate-900 truncate">{ap.device_name}</div>
-                          <div className="text-[10px] text-slate-500">
-                            {ap.host} · {ap.neighbour_count} tetangga RF
-                            {ap.too_close_count > 0 && (
-                              <span className="text-rose-700 font-bold"> · {ap.too_close_count} terlalu dekat</span>
-                            )}
-                            {ap.co_channel_count > 0 && (
-                              <span className="text-amber-700 font-bold"> · {ap.co_channel_count} co-channel</span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {ap.nearest ? (
-                          <>
-                            <span className="text-[11px] text-slate-600 hidden sm:inline">
-                              Terdekat: <strong className="text-slate-900">{ap.nearest.peer_name}</strong>
-                            </span>
-                            <span className={`px-2 py-0.5 rounded text-[11px] font-bold border tabular-nums ${nearestBadge?.cls}`}>
-                              ~{ap.nearest.distance_m} m ({ap.nearest.rssi_dbm} dBm)
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">Tidak ada tetangga terdeteksi</span>
-                        )}
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isOpenRow ? 'rotate-180' : ''}`}
-                          aria-hidden="true"
-                        />
-                      </div>
-                    </button>
-                    {isOpenRow && ap.neighbours.length > 0 && (
-                      <div className="px-4 pb-3 pt-1 bg-slate-50/70 border-t border-slate-100">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 border border-slate-200 rounded-md overflow-hidden bg-white">
-                          {ap.neighbours.map((nb, idx) => {
-                            const bdg = proxBadge(nb.proximity);
-                            return (
-                              <div
-                                key={`${nb.peer_id}-${nb.band}-${idx}`}
-                                className="px-3 py-2 border-b border-r border-slate-200/80 flex items-center justify-between gap-2 text-[11px] font-mono"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-bold text-slate-800 truncate">{nb.peer_name}</div>
-                                  <div className="text-[10px] text-slate-500">
-                                    {nb.band === '5g' ? '5 GHz' : '2.4 GHz'} · {nb.rssi_dbm} dBm
-                                    {nb.co_channel ? ' · Co-Ch' : ''}
-                                  </div>
-                                </div>
-                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0 tabular-nums ${bdg.cls}`}>
-                                  ~{nb.distance_m} m
+                            <td className="py-3 pl-5 pr-3">
+                              <div className="font-bold text-[#11141c]">{p.ap_a_name}</div>
+                              <div className="text-[11px] font-mono text-[#646d7e] mt-0.5">
+                                {p.ap_a_host}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3">
+                              <div className="font-bold text-[#11141c]">{p.ap_b_name}</div>
+                              <div className="text-[11px] font-mono text-[#646d7e] mt-0.5">
+                                {p.ap_b_host}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                                    p.band === '5g'
+                                      ? 'bg-[#e8f2fe] text-[#2574db] border-[#c4ddf9]'
+                                      : 'bg-[#eef1f6] text-[#475166] border-[#dfe4ef]'
+                                  }`}
+                                >
+                                  {p.band === '5g' ? '5 GHz' : '2.4 GHz'}
+                                </span>
+                                <span className="text-[11px] font-mono text-[#475166]">
+                                  {p.channel_label}
                                 </span>
                               </div>
-                            );
-                          })}
+                              {p.co_channel && (
+                                <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#fef5e6] text-[#b46808] border border-[#f2d6a2]">
+                                  Bentrok Channel
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap font-mono tabular-nums">
+                              <div className="font-bold text-[#11141c] flex items-center gap-1.5">
+                                <span>{p.rssi_dbm} dBm</span>
+                                {p.bidirectional && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-[#e6f7f1] text-[#0b805f] border border-[#bce8d8]"
+                                    title={`Saling terbaca 2 arah: A→B ${p.rssi_ab} dBm, B→A ${p.rssi_ba} dBm`}
+                                  >
+                                    <ArrowLeftRight className="w-2.5 h-2.5" aria-hidden="true" />
+                                  </span>
+                                )}
+                              </div>
+                              {p.bidirectional && (
+                                <div className="text-[10.5px] text-[#8b95a7] mt-0.5">
+                                  {p.rssi_ab} / {p.rssi_ba} dBm
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">
+                              <span
+                                className={`text-sm font-extrabold ${
+                                  p.proximity === 'too_close'
+                                    ? 'text-[#c22548]'
+                                    : p.proximity === 'ideal'
+                                    ? 'text-[#0b805f]'
+                                    : 'text-[#475166]'
+                                }`}
+                              >
+                                ~{p.distance_m} m
+                              </span>
+                            </td>
+                            <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold border ${badge.cls}`}
+                              >
+                                {badge.label}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : filteredPerAp.length === 0 ? (
+              <div className="py-16 px-4 text-center space-y-1.5">
+                <div className="w-11 h-11 rounded-2xl bg-[#eef1f6] text-[#646d7e] flex items-center justify-center mx-auto mb-2">
+                  <Radio className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div className="text-sm font-bold text-[#11141c]">
+                  Tidak ada AP yang cocok dengan filter
+                </div>
+                <p className="text-xs text-[#646d7e]">
+                  Ubah kata kunci pencarian atau pilih status jarak lainnya.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#ebeff5]">
+                {filteredPerAp.map((ap) => {
+                  const isOpenRow = expandedAp === ap.device_id;
+                  const nearestBadge = ap.nearest ? proxBadge(ap.nearest.proximity) : null;
+                  return (
+                    <div key={ap.device_id} className="bg-white">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedAp(isOpenRow ? null : ap.device_id)}
+                        className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left text-xs hover:bg-[#f7f8fb] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-9 h-9 rounded-xl bg-[#eef1f6] text-[#3b4459] flex items-center justify-center shrink-0">
+                            <Radio className="w-4 h-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#11141c] text-[13px] truncate">
+                              {ap.device_name}
+                            </div>
+                            <div className="text-[11px] text-[#646d7e] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono">{ap.host}</span>
+                              <span>·</span>
+                              <span>{ap.neighbour_count} tetangga</span>
+                              {ap.too_close_count > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-[#c22548] font-bold">
+                                    {ap.too_close_count} terlalu dekat
+                                  </span>
+                                </>
+                              )}
+                              {ap.co_channel_count > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-[#b46808] font-bold">
+                                    {ap.co_channel_count} bentrok channel
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          {ap.nearest ? (
+                            <>
+                              <span className="text-[11px] text-[#646d7e] hidden md:inline">
+                                Terdekat:{' '}
+                                <strong className="text-[#11141c]">{ap.nearest.peer_name}</strong>
+                              </span>
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border tabular-nums ${nearestBadge?.cls}`}
+                              >
+                                ~{ap.nearest.distance_m} m · {ap.nearest.rssi_dbm} dBm
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-[11px] text-[#8b95a7] px-2.5 py-1 rounded-full bg-[#f2f4f8]">
+                              Belum ada tetangga
+                            </span>
+                          )}
+                          <ChevronDown
+                            className={`w-4 h-4 text-[#8b95a7] transition-transform ${
+                              isOpenRow ? 'rotate-180' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
+
+                      {isOpenRow && ap.neighbours.length > 0 && (
+                        <div className="px-4 sm:px-5 pb-4 pt-1 bg-[#f7f8fb] border-t border-[#ebeff5]">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2.5">
+                            {ap.neighbours.map((nb, idx) => {
+                              const bdg = proxBadge(nb.proximity);
+                              return (
+                                <div
+                                  key={`${nb.peer_id}-${nb.band}-${idx}`}
+                                  className="px-3.5 py-2.5 rounded-2xl bg-white border border-[#e6eaf2] flex items-center justify-between gap-2.5 text-[11px]"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-[#11141c] truncate">
+                                      {nb.peer_name}
+                                    </div>
+                                    <div className="text-[10.5px] font-mono text-[#646d7e] mt-0.5">
+                                      {nb.band === '5g' ? '5 GHz' : '2.4 GHz'} · {nb.rssi_dbm} dBm
+                                      {nb.co_channel && (
+                                        <span className="text-[#b46808] font-bold">
+                                          {' '}
+                                          · Bentrok
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono font-bold border shrink-0 tabular-nums ${bdg.cls}`}
+                                  >
+                                    ~{nb.distance_m} m
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Honest Technical Footer */}
-        <div className="px-5 py-2.5 bg-slate-50 border-t border-slate-200 text-[10.5px] font-mono text-slate-500 flex flex-col sm:flex-row sm:items-center justify-between gap-1 shrink-0">
-          <span>
-            Catatan: Jarak diestimasi dari RSSI (Log-Distance Path Loss, n = {data?.path_loss_n ?? 3.0}). Tembok beton/pintu radiologi membuat jarak tampak lebih jauh dari meteran fisik.
-          </span>
-          {data && data.summary.unscanned_devices > 0 && (
-            <span className="text-slate-600 shrink-0">
-              {data.summary.unscanned_devices} AP belum memiliki riwayat scan RF
-            </span>
-          )}
+        {/* Footer */}
+        <div className="px-5 sm:px-6 py-3.5 bg-white border-t border-[#e6eaf2] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
+          <div className="text-[11px] text-[#646d7e] leading-snug">
+            Jarak diperkirakan dari kuat sinyal antar-AP (n = {data?.path_loss_n ?? 3.0}). Tembok beton atau ruang radiologi dapat membuat jarak tampak lebih jauh.
+            {data && data.summary.unscanned_devices > 0 && (
+              <span className="ml-1.5 font-semibold text-[#333c4d]">
+                ({data.summary.unscanned_devices} AP belum dipindai)
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#333c4d] text-xs font-bold transition-colors cursor-pointer shrink-0 self-end sm:self-auto"
+          >
+            Tutup
+          </button>
         </div>
       </div>
 

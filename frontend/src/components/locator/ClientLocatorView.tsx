@@ -6,6 +6,9 @@ import {
   Smartphone,
   Tablet,
   Laptop,
+  Phone,
+  Router,
+  Cpu,
   Clock,
   ArrowRight,
   TrendingUp,
@@ -24,6 +27,7 @@ import { ClientPresence, LocatorStats } from '../../types';
 import { api } from '../../api/client';
 import { ClientTrailDrawer } from './ClientTrailDrawer';
 import { AlertModal } from '../AlertModal';
+import { DailyClientsChart } from '../DailyClientsChart';
 import {
   classifySsidGroup,
   SsidGroupFilter,
@@ -179,6 +183,12 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
       case 'mobile':
       case 'phone':
         return <Smartphone className="w-4 h-4 text-blue-600" />;
+      case 'voip':
+        return <Phone className="w-4 h-4 text-teal-600" />;
+      case 'network':
+        return <Router className="w-4 h-4 text-emerald-600" />;
+      case 'iot':
+        return <Cpu className="w-4 h-4 text-amber-600" />;
       default:
         return <Wifi className="w-4 h-4 text-slate-500" />;
     }
@@ -198,7 +208,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
                 Pelacak Klien &amp; Roaming
               </h1>
               <span className="text-[11px] px-2.5 py-0.5 rounded-full font-mono bg-white/75 text-[#11141c] font-bold">
-                Live Telemetri
+                Pantauan Langsung
               </span>
             </div>
             <p className="text-xs text-[#3b4459] mt-0.5 font-medium">
@@ -212,10 +222,10 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
             onClick={handleScanNow}
             disabled={polling}
             className="my-pill-cta px-4 py-2.5 text-xs flex items-center gap-2 cursor-pointer disabled:opacity-60"
-            title="Scan ulang seluruh armada AP sekarang"
+            title="Pindai ulang seluruh AP sekarang"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${polling ? 'animate-spin' : ''}`} />
-            <span>{polling ? 'Memindai Armada...' : 'Scan Armada Sekarang'}</span>
+            <span>{polling ? 'Memindai AP...' : 'Pindai Ulang AP'}</span>
           </button>
         </div>
       </div>
@@ -230,7 +240,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
           </div>
           <span className="text-[10px] text-emerald-600 flex items-center gap-1 mt-1 font-medium">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Aktif di armada AP
+            Aktif terhubung ke AP
           </span>
         </div>
 
@@ -294,6 +304,9 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
           </span>
         </div>
       </div>
+
+      {/* Daily Connected Clients Line Chart */}
+      <DailyClientsChart />
 
       {/* Filter & Search Toolbar */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-3">
@@ -496,10 +509,10 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
                                   Label
                                 </span>
                               )}
-                              {c.brand === 'Privat' && (
+                              {(Boolean(c.is_randomized) || c.brand === 'Privat') && (
                                 <span
                                   className="px-1.5 py-0.2 text-[9px] font-bold bg-slate-100 text-slate-600 border border-slate-200 rounded"
-                                  title="Perangkat mengacak MAC (fitur privasi iOS/Android/Windows 11). Identitas asli hanya bisa diketahui dengan memberi label manual."
+                                  title="Perangkat mengacak MAC (fitur privasi iOS/Android/Windows). Identitas asli hanya bisa diketahui dengan memberi label manual."
                                 >
                                   MAC Acak
                                 </span>

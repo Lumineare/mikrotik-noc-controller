@@ -4,6 +4,7 @@ import {
   KeyRound,
   Plus,
   Edit3,
+  Trash2,
   X,
   RefreshCw,
   Eye,
@@ -26,7 +27,7 @@ interface FleetWifiSyncModalProps {
   initialSelectedIds?: string[];
 }
 
-type SyncAction = 'rotate_password' | 'create_ssid' | 'rename_ssid';
+type SyncAction = 'rotate_password' | 'create_ssid' | 'rename_ssid' | 'delete_ssid';
 
 interface FleetSsidItem {
   ssid: string;
@@ -35,6 +36,9 @@ interface FleetSsidItem {
   bands: string[];
   profiles: string[];
   device_ids: string[];
+  is_master?: boolean;
+  master_ap_count?: number;
+  master_device_ids?: string[];
 }
 
 interface SyncResultItem {
@@ -65,6 +69,7 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
   const [hideSsid, setHideSsid] = useState(false);
   const [addBridge, setAddBridge] = useState(true);
   const [bridgeName, setBridgeName] = useState('bridge1');
+  const [removeUnusedProfile, setRemoveUnusedProfile] = useState(true);
 
   // Target AP selection
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -141,7 +146,7 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
         setTargetSsid(res.ssids[0].ssid);
       }
     } catch (err: any) {
-      setError(err?.message || 'Gagal memindai SSID armada');
+      setError(err?.message || 'Gagal memindai SSID');
     } finally {
       setScanningSsids(false);
     }
@@ -195,6 +200,10 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
       setError('Nama SSID baru wajib diisi.');
       return;
     }
+    if (action === 'rename_ssid' && newSsid.trim() === targetSsid.trim() && !password.trim()) {
+      setError('Nama SSID baru sama dengan SSID lama. Isi nama baru atau password baru.');
+      return;
+    }
     const needsPwd =
       action === 'rotate_password' || (action === 'create_ssid' && securityMode === 'password');
     if (needsPwd && password.trim().length < 8) {
@@ -216,9 +225,15 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
           ? `ganti password SSID "${targetSsid.trim()}"`
           : action === 'create_ssid'
           ? `buat Virtual SSID "${targetSsid.trim()}"${masterSsid.trim() ? ` pada Master SSID "${masterSsid.trim()}"` : ''}`
-          : `ubah SSID "${targetSsid.trim()}" menjadi "${newSsid.trim()}"`;
+          : action === 'delete_ssid'
+          ? `HAPUS Virtual SSID "${targetSsid.trim()}"`
+          : `ganti SSID "${targetSsid.trim()}" menjadi "${newSsid.trim()}"${password.trim() ? ' beserta password baru' : ''}`;
+      const extraNote =
+        action === 'delete_ssid'
+          ? ' Seluruh klien yang sedang terhubung ke SSID tersebut akan terputus. Radio master tetap aman dan tidak akan dihapus.'
+          : ' Klien yang sedang terhubung ke SSID terkait mungkin perlu menyambung ulang.';
       setConfirmSyncMsg(
-        `Terapkan ${actionLabel} ke ${selectedIds.size} AP terpilih? Klien yang sedang terhubung ke SSID terkait mungkin perlu menyambung ulang.`
+        `Terapkan ${actionLabel} ke ${selectedIds.size} AP terpilih?${extraNote}`
       );
       return;
     }
@@ -233,21 +248,25 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
     const loadingLabel =
       action === 'create_ssid'
         ? dryRun
-          ? 'Memeriksa Preview Tambah SSID...'
-          : 'Menambahkan SSID ke Armada AP...'
+          ? 'Memeriksa Pratinjau Tambah SSID...'
+          : 'Menambahkan SSID ke AP Terpilih...'
         : action === 'rotate_password'
         ? dryRun
-          ? 'Memeriksa Preview Ganti Password...'
+          ? 'Memeriksa Pratinjau Ganti Password...'
           : 'Menerapkan Password Wi-Fi Baru...'
+        : action === 'delete_ssid'
+        ? dryRun
+          ? 'Memeriksa Pratinjau Hapus SSID...'
+          : 'Menghapus SSID dari AP Terpilih...'
         : dryRun
-        ? 'Memeriksa Preview Ganti Nama SSID...'
-        : 'Mengganti Nama SSID Armada AP...';
+        ? 'Memeriksa Pratinjau Ganti SSID & Sandi...'
+        : 'Mengganti SSID & Password di AP Terpilih...';
     try {
       const outcome = await runAction(
         {
           loadingTitle: loadingLabel,
           loadingMessage: `Memproses "${targetSsid.trim()}" pada ${selectedIds.size} AP terpilih...`,
-          successTitle: dryRun ? 'Preview Selesai!' : 'Sinkronisasi Wi-Fi Selesai!',
+          successTitle: dryRun ? 'Pratinjau Selesai!' : 'Sinkronisasi Wi-Fi Selesai!',
           errorTitle: 'Gagal Menjalankan Sinkronisasi Wi-Fi',
         },
         async () => {
@@ -257,7 +276,7 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
             target_ssid: targetSsid.trim(),
             master_ssid: action === 'create_ssid' && masterSsid.trim() ? masterSsid.trim() : undefined,
             new_ssid: action === 'rename_ssid' ? newSsid.trim() : undefined,
-            password: password.trim() || undefined,
+            password: action === 'delete_ssid' ? undefined : password.trim() || undefined,
             security_mode: securityMode,
             bands,
             vlan_mode: vlanMode,
@@ -265,6 +284,7 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
             hide_ssid: hideSsid,
             add_bridge: addBridge,
             bridge_name: bridgeName.trim() || 'bridge1',
+            remove_unused_profile: action === 'delete_ssid' ? removeUnusedProfile : undefined,
             dry_run: dryRun,
           });
           setSyncResp({
@@ -272,6 +292,9 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
             summary: res.summary,
             results: res.results,
           });
+          if (!dryRun && res.summary.success > 0 && action !== 'rotate_password') {
+            handleScanSsids();
+          }
           if (res.summary.success === 0 && res.summary.failed > 0) {
             const firstErr = res.results.find((r) => r.status === 'error')?.message;
             throw new Error(
@@ -294,27 +317,28 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 glass-backdrop"
       onClick={() => !running && onClose()}
     >
       <div
         role="dialog"
         aria-modal="true"
+        aria-label="Sinkronisasi Wi-Fi Massal"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl max-h-[92vh] glass-modal rounded-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-5xl max-h-[92vh] rounded-[28px] bg-[#f2f4f8] border border-[#dfe4ef] shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 glass-modal-header shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
-              <Wifi className="w-4 h-4" />
+        <div className="px-5 sm:px-6 py-4 bg-white border-b border-[#e6eaf2] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#e6f7f1] text-[#0e9f77] flex items-center justify-center shrink-0">
+              <Wifi className="w-5 h-5" aria-hidden="true" />
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 font-mono">
-                Fleet Wi-Fi Sync · Sinkronisasi SSID &amp; Password Massal
+            <div className="min-w-0">
+              <h2 className="text-base font-extrabold text-[#11141c] tracking-tight truncate">
+                Sinkronisasi Wi-Fi Massal
               </h2>
-              <p className="text-[11px] text-slate-500">
-                Rotasi password WPA2-PSK, tambah Virtual AP, atau ubah nama SSID lintas armada AP dengan aman.
+              <p className="text-xs text-[#646d7e] truncate mt-0.5">
+                Tambah, ganti password, ganti nama + sandi baru, atau hapus SSID di banyak AP sekaligus.
               </p>
             </div>
           </div>
@@ -323,88 +347,113 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
             disabled={running}
             onClick={onClose}
             aria-label="Tutup modal Wi-Fi Sync"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer disabled:opacity-50"
+            className="w-9 h-9 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#475166] hover:text-[#11141c] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {/* Action Mode Tabs */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+          {/* Action Mode Bento Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {(
               [
                 {
                   id: 'rotate_password',
-                  label: 'Ganti Password Wi-Fi',
-                  sub: 'Rotasi WPA2-PSK aman tanpa ganggu SSID lain',
-                  icon: <KeyRound className="w-4 h-4" />,
+                  label: 'Ganti Password',
+                  sub: 'Ubah sandi WPA2-PSK saja',
+                  icon: <KeyRound className="w-5 h-5" aria-hidden="true" />,
+                  tint: 'bg-[#e6f7f1] text-[#0e9f77]',
+                  activeCls: 'bg-[#d7dfef] border-[#bec9df]',
                 },
                 {
                   id: 'create_ssid',
                   label: 'Tambah SSID Baru',
-                  sub: 'Deploy Virtual AP + VLAN ke banyak AP',
-                  icon: <Plus className="w-4 h-4" />,
+                  sub: 'Pasang Virtual AP + VLAN baru',
+                  icon: <Plus className="w-5 h-5" aria-hidden="true" />,
+                  tint: 'bg-[#e8f2fe] text-[#2574db]',
+                  activeCls: 'bg-[#d7dfef] border-[#bec9df]',
                 },
                 {
                   id: 'rename_ssid',
-                  label: 'Ganti Nama SSID',
-                  sub: 'Ubah nama SSID (opsional + password baru)',
-                  icon: <Edit3 className="w-4 h-4" />,
+                  label: 'Ganti SSID & Sandi',
+                  sub: 'Ubah ke SSID baru + password baru',
+                  icon: <Edit3 className="w-5 h-5" aria-hidden="true" />,
+                  tint: 'bg-[#efebfd] text-[#6b5ce7]',
+                  activeCls: 'bg-[#d7dfef] border-[#bec9df]',
+                },
+                {
+                  id: 'delete_ssid',
+                  label: 'Hapus SSID',
+                  sub: 'Hapus Virtual AP di banyak AP',
+                  icon: <Trash2 className="w-5 h-5" aria-hidden="true" />,
+                  tint: 'bg-[#fdecef] text-[#d9385a]',
+                  activeCls: 'bg-[#fdecef] border-[#e79aad]',
                 },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setAction(tab.id);
-                  setSyncResp(null);
-                  setError(null);
-                }}
-                className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
-                  action === tab.id
-                    ? 'bg-blue-50 border-blue-500 text-blue-900'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-xs font-bold">
-                  <span className={action === tab.id ? 'text-blue-600' : 'text-slate-500'}>{tab.icon}</span>
-                  <span>{tab.label}</span>
-                </div>
-                <div className="text-[10.5px] text-slate-500 mt-0.5">{tab.sub}</div>
-              </button>
-            ))}
+            ).map((tab) => {
+              const active = action === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setAction(tab.id);
+                    setSyncResp(null);
+                    setError(null);
+                  }}
+                  className={`text-left p-3.5 rounded-[22px] border flex items-center gap-3 transition-all cursor-pointer ${
+                    active
+                      ? `${tab.activeCls} shadow-xs`
+                      : 'bg-white border-[#e6eaf2] hover:border-[#cfd7e8]'
+                  }`}
+                >
+                  <div
+                    className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                      active ? 'bg-white/85 text-[#11141c]' : tab.tint
+                    }`}
+                  >
+                    {tab.icon}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-extrabold text-[#11141c] truncate">{tab.label}</div>
+                    <div className={`text-[10.5px] mt-0.5 line-clamp-2 ${active ? 'text-[#3b4459]' : 'text-[#646d7e]'}`}>
+                      {tab.sub}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-mono flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
+            <div className="p-3.5 rounded-2xl bg-[#fdecef] border border-[#f5c2cd] text-[#b91c41] text-xs font-medium flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
 
           {/* 2-Column Configuration + Target AP Picker */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Left: Wi-Fi Parameters */}
-            <div className="lg:col-span-6 space-y-3 bg-slate-50/70 border border-slate-200 rounded-xl p-4 text-xs">
-              {/* Scan Existing SSIDs (for rotate_password / rename_ssid) */}
+            {/* Left: Wi-Fi Parameters Card */}
+            <div className="lg:col-span-6 my-card p-4 sm:p-5 space-y-3.5 text-xs">
+              {/* Scan Existing SSIDs */}
               {action !== 'create_ssid' && (
-                <div className="space-y-2 pb-2.5 border-b border-slate-200">
+                <div className="space-y-2.5 pb-3 border-b border-[#eef1f6]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-slate-700">Deteksi SSID di Armada</span>
+                    <span className="font-extrabold text-[#11141c]">Daftar SSID Terdeteksi</span>
                     <button
                       type="button"
                       onClick={handleScanSsids}
                       disabled={scanningSsids}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-mono font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[11px] font-mono font-semibold text-[#333c4d] transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3 h-3 ${scanningSsids ? 'animate-spin text-blue-600' : ''}`} />
-                      <span>{scanningSsids ? 'Memindai...' : 'Scan SSID Armada'}</span>
+                      <RefreshCw className={`w-3 h-3 ${scanningSsids ? 'animate-spin text-[#2574db]' : ''}`} aria-hidden="true" />
+                      <span>{scanningSsids ? 'Memindai...' : 'Scan SSID'}</span>
                     </button>
                   </div>
-                  {scanNote && <p className="text-[10.5px] font-mono text-slate-500">{scanNote}</p>}
+                  {scanNote && <p className="text-[11px] font-mono text-[#646d7e]">{scanNote}</p>}
                   {ssids.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-0.5">
                       {ssids.map((s) => (
@@ -412,14 +461,19 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                           key={s.ssid}
                           type="button"
                           onClick={() => handlePickDiscoveredSsid(s)}
-                          className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                          className={`px-3 py-1 rounded-full text-[11px] font-mono transition-colors cursor-pointer ${
                             targetSsid === s.ssid
-                              ? 'bg-blue-600 text-white border-blue-600 font-bold'
-                              : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400'
+                              ? 'bg-[#1b202c] text-white font-bold'
+                              : 'bg-[#f2f4f8] text-[#333c4d] hover:bg-[#e6eaf2] font-semibold'
                           }`}
-                          title={`Aktif di ${s.ap_count} AP (${s.bands.join('/')}) · klik untuk pilih SSID & AP-nya`}
+                          title={`Aktif di ${s.ap_count} AP (${s.bands.join('/')})${s.is_master ? ` · Termasuk ${s.master_ap_count || 0} Master Radio` : ' · Virtual AP'} · klik untuk pilih`}
                         >
-                          {s.ssid} <span className="opacity-75">({s.ap_count} AP)</span>
+                          {s.ssid} <span className="opacity-70">({s.ap_count})</span>
+                          {s.is_master && action === 'delete_ssid' && (
+                            <span className="ml-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-[#fef5e6] text-[#b46808]">
+                              Master
+                            </span>
+                          )}
                         </button>
                       ))}
                     </div>
@@ -427,30 +481,30 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                 </div>
               )}
 
-              {/* Pick Master SSID Induk (for create_ssid) */}
+              {/* Pick Master SSID Induk */}
               {action === 'create_ssid' && (
-                <div className="space-y-2 pb-2.5 border-b border-slate-200">
+                <div className="space-y-2.5 pb-3 border-b border-[#eef1f6]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-slate-700">Master SSID Induk</span>
+                    <span className="font-extrabold text-[#11141c]">Master SSID Induk</span>
                     <button
                       type="button"
                       onClick={handleScanSsids}
                       disabled={scanningSsids}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-mono font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[11px] font-mono font-semibold text-[#333c4d] transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3 h-3 ${scanningSsids ? 'animate-spin text-blue-600' : ''}`} />
-                      <span>{scanningSsids ? 'Memindai...' : 'Scan Master SSID'}</span>
+                      <RefreshCw className={`w-3 h-3 ${scanningSsids ? 'animate-spin text-[#2574db]' : ''}`} aria-hidden="true" />
+                      <span>{scanningSsids ? 'Memindai...' : 'Scan Master'}</span>
                     </button>
                   </div>
-                  {scanNote && <p className="text-[10.5px] font-mono text-slate-500">{scanNote}</p>}
+                  {scanNote && <p className="text-[11px] font-mono text-[#646d7e]">{scanNote}</p>}
                   <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-0.5">
                     <button
                       type="button"
                       onClick={() => handlePickMasterSsid(null)}
-                      className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                      className={`px-3 py-1 rounded-full text-[11px] font-mono transition-colors cursor-pointer ${
                         !masterSsid
-                          ? 'bg-blue-600 text-white border-blue-600 font-bold'
-                          : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400'
+                          ? 'bg-[#1b202c] text-white font-bold'
+                          : 'bg-[#f2f4f8] text-[#333c4d] hover:bg-[#e6eaf2] font-semibold'
                       }`}
                     >
                       Semua Master Radio
@@ -460,76 +514,105 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                         key={m.ssid}
                         type="button"
                         onClick={() => handlePickMasterSsid(m)}
-                        className={`px-2 py-1 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                        className={`px-3 py-1 rounded-full text-[11px] font-mono transition-colors cursor-pointer ${
                           masterSsid === m.ssid
-                            ? 'bg-blue-600 text-white border-blue-600 font-bold'
-                            : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400'
+                            ? 'bg-[#1b202c] text-white font-bold'
+                            : 'bg-[#f2f4f8] text-[#333c4d] hover:bg-[#e6eaf2] font-semibold'
                         }`}
                         title={`Master SSID di ${m.ap_count} AP (${m.bands.join('/')}) · klik untuk pilih Master SSID & AP-nya`}
                       >
-                        {m.ssid} <span className="opacity-75">({m.ap_count} AP · {m.bands.join('/') || 'radio'})</span>
+                        {m.ssid} <span className="opacity-70">({m.ap_count} · {m.bands.join('/') || 'radio'})</span>
                       </button>
                     ))}
                   </div>
-                  <p className="text-[10.5px] text-slate-500">
+                  <p className="text-[11px] text-[#646d7e] leading-relaxed">
                     {masterSsid
-                      ? `Virtual SSID baru hanya akan ditambahkan pada radio Master yang menyiarkan "${masterSsid}". AP tanpa Master SSID ini dilewati otomatis.`
-                      : 'Pilih salah satu Master SSID di atas jika ingin menambahkan Virtual SSID hanya pada radio Master tertentu.'}
+                      ? `Virtual SSID baru hanya akan ditambahkan pada radio Master yang menyiarkan "${masterSsid}".`
+                      : 'Pilih salah satu Master SSID di atas jika ingin menambahkan Virtual SSID pada radio Master tertentu.'}
                   </p>
                 </div>
               )}
 
               {/* Target SSID */}
-              <div className="space-y-1">
-                <label className="block font-semibold text-slate-700">
-                  {action === 'create_ssid' ? 'Nama SSID Baru' : 'Nama SSID Target (persis)'}
+              <div className="space-y-1.5">
+                <label className="block font-bold text-[#333c4d]">
+                  {action === 'create_ssid'
+                    ? 'Nama SSID Baru'
+                    : action === 'rename_ssid'
+                    ? 'SSID Lama (yang akan diganti)'
+                    : action === 'delete_ssid'
+                    ? 'SSID yang Akan Dihapus'
+                    : 'Nama SSID Target (persis)'}
                 </label>
                 <input
                   type="text"
                   value={targetSsid}
                   onChange={(e) => setTargetSsid(e.target.value)}
                   placeholder={action === 'create_ssid' ? 'Contoh: RSAM-TAMU-2026' : 'Contoh: RSAM-PEGAWAI'}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 font-mono text-xs text-slate-900"
+                  className="w-full px-4 py-2.5 rounded-full bg-[#f4f6fa] border border-[#dfe4ef] font-mono text-xs text-[#11141c] focus:bg-white focus:border-[#4a5568] focus:outline-none"
                 />
               </div>
 
+              {/* Delete SSID Options & Safety Notice */}
+              {action === 'delete_ssid' && (
+                <div className="space-y-2.5">
+                  <div className="p-3 rounded-2xl bg-[#fdecef] border border-[#f5c2cd] text-[11px] text-[#9b1c38] flex items-start gap-2.5 leading-relaxed">
+                    <AlertTriangle className="w-4 h-4 text-[#d9385a] shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>
+                      Virtual AP dengan nama SSID ini beserta port bridge-nya akan <b>dihapus permanen</b> dari AP terpilih.
+                      Radio <b>Master</b> tidak bisa dihapus oleh RouterOS dan akan otomatis dilewati — gunakan tab{' '}
+                      <b>Ganti SSID &amp; Sandi</b> jika ingin mengganti nama &amp; password SSID master.
+                    </span>
+                  </div>
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#f2f4f8] cursor-pointer font-medium text-[#333c4d] text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={removeUnusedProfile}
+                      onChange={(e) => setRemoveUnusedProfile(e.target.checked)}
+                      className="accent-[#d9385a]"
+                    />
+                    <span>Hapus security profile otomatis (sec-*) yang tidak terpakai</span>
+                  </label>
+                </div>
+              )}
+
               {/* New SSID Name (rename_ssid only) */}
               {action === 'rename_ssid' && (
-                <div className="space-y-1">
-                  <label className="block font-semibold text-slate-700">Nama SSID Baru</label>
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-[#333c4d]">Nama SSID Baru</label>
                   <input
                     type="text"
                     value={newSsid}
                     onChange={(e) => setNewSsid(e.target.value)}
                     placeholder="Masukkan nama SSID pengganti"
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 font-mono text-xs text-slate-900"
+                    className="w-full px-4 py-2.5 rounded-full bg-[#f4f6fa] border border-[#dfe4ef] font-mono text-xs text-[#11141c] focus:bg-white focus:border-[#4a5568] focus:outline-none"
                   />
                 </div>
               )}
 
-              {/* Security Mode (create_ssid only) */}
+              {/* Security Mode */}
               {action === 'create_ssid' && (
-                <div className="space-y-1">
-                  <label className="block font-semibold text-slate-700">Keamanan</label>
-                  <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-[#333c4d]">Keamanan</label>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#f2f4f8] border border-[#e6eaf2] rounded-full">
                     <button
                       type="button"
                       onClick={() => setSecurityMode('password')}
-                      className={`py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      className={`py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
                         securityMode === 'password'
-                          ? 'bg-blue-50 border-blue-500 text-blue-700'
-                          : 'bg-white border-slate-300 text-slate-600'
+                          ? 'bg-[#d7dfef] text-[#11141c]'
+                          : 'text-[#646d7e] hover:text-[#11141c]'
                       }`}
                     >
-                      WPA2-PSK (Password)
+                      WPA2-PSK
                     </button>
                     <button
                       type="button"
                       onClick={() => setSecurityMode('open')}
-                      className={`py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      className={`py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
                         securityMode === 'open'
-                          ? 'bg-blue-50 border-blue-500 text-blue-700'
-                          : 'bg-white border-slate-300 text-slate-600'
+                          ? 'bg-[#d7dfef] text-[#11141c]'
+                          : 'text-[#646d7e] hover:text-[#11141c]'
                       }`}
                     >
                       Open (Tanpa Sandi)
@@ -542,17 +625,17 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
               {(action === 'rotate_password' ||
                 action === 'rename_ssid' ||
                 (action === 'create_ssid' && securityMode === 'password')) && (
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="font-semibold text-slate-700">
+                    <label className="font-bold text-[#333c4d]">
                       Password WPA2-PSK Baru {action === 'rename_ssid' ? '(Opsional)' : ''}
                     </label>
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#475166] hover:text-[#11141c] cursor-pointer"
                     >
-                      {showPassword ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                      {showPassword ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
                       <span>{showPassword ? 'Sembunyikan' : 'Tampilkan'}</span>
                     </button>
                   </div>
@@ -561,32 +644,37 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Minimal 8 karakter"
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 font-mono text-xs text-slate-900"
+                    className="w-full px-4 py-2.5 rounded-full bg-[#f4f6fa] border border-[#dfe4ef] font-mono text-xs text-[#11141c] focus:bg-white focus:border-[#4a5568] focus:outline-none"
                   />
-                  {action === 'rotate_password' && (
-                    <p className="text-[10.5px] text-slate-500 flex items-center gap-1 pt-0.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  {(action === 'rotate_password' || action === 'rename_ssid') && (
+                    <div className="mt-1.5 p-2.5 rounded-2xl bg-[#e6f7f1] text-[11px] text-[#08634a] flex items-start gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#0e9f77] shrink-0 mt-0.5" aria-hidden="true" />
                       <span>
-                        Jika security profile dipakai bersama SSID lain, sistem otomatis membuat profile khusus agar SSID lain tidak ikut berubah.
+                        {action === 'rename_ssid'
+                          ? 'Kosongkan password jika hanya ingin mengganti nama SSID. Jika diisi, nama & sandi diterapkan sekaligus secara aman (profile terpisah jika dipakai bersama SSID lain).'
+                          : 'Jika security profile dipakai bersama SSID lain, sistem otomatis membuat profile khusus agar SSID lain tidak ikut berubah.'}
                       </span>
-                    </p>
+                    </div>
                   )}
                 </div>
               )}
 
               {/* Extra options for create_ssid */}
               {action === 'create_ssid' && (
-                <div className="space-y-2.5 pt-2 border-t border-slate-200">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-700">Band Radio Master</span>
+                <div className="space-y-3 pt-3 border-t border-[#eef1f6]">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-bold text-[#333c4d]">Band Radio Master</span>
                     <div className="flex items-center gap-2">
                       {(['2g', '5g'] as const).map((b) => (
-                        <label key={b} className="inline-flex items-center gap-1.5 cursor-pointer font-mono">
+                        <label
+                          key={b}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#f2f4f8] cursor-pointer font-mono text-[11px] font-semibold text-[#333c4d]"
+                        >
                           <input
                             type="checkbox"
                             checked={bands.includes(b)}
                             onChange={() => toggleBand(b)}
-                            className="accent-blue-600"
+                            className="accent-[#2e3748]"
                           />
                           <span>{b === '2g' ? '2.4 GHz' : '5 GHz'}</span>
                         </label>
@@ -594,13 +682,13 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-700">VLAN Tagging</span>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-bold text-[#333c4d]">VLAN Tagging</span>
                     <div className="flex items-center gap-2">
                       <select
                         value={vlanMode}
                         onChange={(e) => setVlanMode(e.target.value as any)}
-                        className="px-2 py-1 rounded-lg bg-white border border-slate-300 font-mono text-xs"
+                        className="px-3 py-1.5 rounded-full bg-[#f2f4f8] border border-[#e3e7f0] font-mono text-xs font-semibold text-[#11141c] focus:outline-none"
                       >
                         <option value="no-tag">Untagged</option>
                         <option value="use-tag">Tag VLAN</option>
@@ -611,19 +699,19 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                           value={vlanId}
                           onChange={(e) => setVlanId(e.target.value)}
                           placeholder="VLAN ID"
-                          className="w-24 px-2 py-1 rounded-lg bg-white border border-slate-300 font-mono text-xs"
+                          className="w-24 px-3 py-1.5 rounded-full bg-[#f4f6fa] border border-[#dfe4ef] font-mono text-xs text-[#11141c] focus:bg-white focus:outline-none"
                         />
                       )}
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-4 pt-1">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f2f4f8] cursor-pointer font-medium text-[#333c4d]">
                       <input
                         type="checkbox"
                         checked={addBridge}
                         onChange={(e) => setAddBridge(e.target.checked)}
-                        className="accent-blue-600"
+                        className="accent-[#2e3748]"
                       />
                       <span>Tambah ke bridge</span>
                     </label>
@@ -632,15 +720,15 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                         type="text"
                         value={bridgeName}
                         onChange={(e) => setBridgeName(e.target.value)}
-                        className="w-24 px-2 py-0.5 rounded bg-white border border-slate-300 font-mono text-[11px]"
+                        className="w-28 px-3 py-1.5 rounded-full bg-[#f4f6fa] border border-[#dfe4ef] font-mono text-[11px] text-[#11141c] focus:bg-white focus:outline-none"
                       />
                     )}
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f2f4f8] cursor-pointer font-medium text-[#333c4d]">
                       <input
                         type="checkbox"
                         checked={hideSsid}
                         onChange={(e) => setHideSsid(e.target.checked)}
-                        className="accent-blue-600"
+                        className="accent-[#2e3748]"
                       />
                       <span>Hide SSID</span>
                     </label>
@@ -649,52 +737,55 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
               )}
             </div>
 
-            {/* Right: Target AP Picker */}
-            <div className="lg:col-span-6 flex flex-col bg-slate-50/70 border border-slate-200 rounded-xl p-4 text-xs">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="font-bold text-slate-800 font-mono">
-                  Target AP ({selectedIds.size} / {fleet.length} dipilih)
+            {/* Right: Target AP Picker Card */}
+            <div className="lg:col-span-6 my-card p-4 sm:p-5 flex flex-col text-xs">
+              <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
+                <span className="font-extrabold text-[#11141c] text-sm">
+                  Target AP{' '}
+                  <span className="text-xs font-mono font-bold text-[#2574db] ml-1">
+                    ({selectedIds.size}/{fleet.length})
+                  </span>
                 </span>
-                <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold">
                   <button
                     type="button"
                     onClick={() => setSelectedIds(new Set(visibleFleet.filter((d) => d.online).map((d) => d.id)))}
-                    className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    className="px-2.5 py-1 rounded-full bg-[#e6f7f1] hover:bg-[#d1f0e6] text-[#0b805f] transition-colors cursor-pointer"
                   >
                     Online
                   </button>
                   <button
                     type="button"
                     onClick={() => setSelectedIds(new Set(visibleFleet.map((d) => d.id)))}
-                    className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    className="px-2.5 py-1 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#333c4d] transition-colors cursor-pointer"
                   >
                     Semua
                   </button>
                   <button
                     type="button"
                     onClick={() => setSelectedIds(new Set())}
-                    className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-500 cursor-pointer"
+                    className="px-2.5 py-1 rounded-full text-[#646d7e] hover:bg-[#f2f4f8] hover:text-[#11141c] transition-colors cursor-pointer"
                   >
                     Reset
                   </button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 mb-2">
+              <div className="flex items-center gap-2 mb-3">
                 <div className="relative flex-1">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                  <Search className="w-3.5 h-3.5 text-[#8b95a7] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                   <input
                     type="text"
                     value={apSearch}
                     onChange={(e) => setApSearch(e.target.value)}
                     placeholder="Cari nama atau IP AP..."
-                    className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-white border border-slate-300 font-mono text-[11px]"
+                    className="w-full pl-8 pr-3 py-1.5 rounded-full bg-[#f2f4f8] border border-[#e3e7f0] font-mono text-[11px] text-[#11141c] focus:bg-white focus:border-[#4a5568] focus:outline-none"
                   />
                 </div>
                 <select
                   value={groupFilter}
                   onChange={(e) => setGroupFilter(e.target.value)}
-                  className="px-2 py-1.5 rounded-lg bg-white border border-slate-300 font-mono text-[11px] max-w-[140px]"
+                  className="px-3 py-1.5 rounded-full bg-[#f2f4f8] border border-[#e3e7f0] font-mono text-[11px] font-semibold text-[#333c4d] max-w-[140px] focus:outline-none"
                 >
                   <option value="ALL">Semua Lokasi</option>
                   {groups.map(([g, cnt]) => (
@@ -705,31 +796,33 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
                 </select>
               </div>
 
-              <div className="flex-1 min-h-[190px] max-h-60 overflow-y-auto bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+              <div className="flex-1 min-h-[210px] max-h-64 overflow-y-auto bg-[#f2f4f8] p-2 rounded-2xl border border-[#e6eaf2] space-y-1.5">
                 {visibleFleet.map((d) => {
                   const checked = selectedIds.has(d.id);
                   return (
                     <label
                       key={d.id}
-                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 cursor-pointer text-[11px] font-mono ${
-                        checked ? 'bg-blue-50/50' : 'hover:bg-slate-50'
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl cursor-pointer text-[11px] font-mono border transition-colors ${
+                        checked
+                          ? 'bg-[#edf2fa] border-[#96a7c2]'
+                          : 'bg-white border-transparent hover:border-[#dfe4ef]'
                       }`}
                     >
-                      <span className="flex items-center gap-2 min-w-0">
+                      <span className="flex items-center gap-2.5 min-w-0">
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleDevice(d.id)}
-                          className="accent-blue-600 shrink-0"
+                          className="w-3.5 h-3.5 accent-[#2e3748] shrink-0"
                         />
                         <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            d.online ? 'bg-emerald-500' : 'bg-rose-500'
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            d.online ? 'bg-[#0e9f77]' : 'bg-[#d9385a]'
                           }`}
                         />
-                        <span className="font-semibold text-slate-800 truncate">{d.name}</span>
+                        <span className="font-bold text-[#11141c] truncate">{d.name}</span>
                       </span>
-                      <span className="text-[10px] text-slate-500 shrink-0">{d.host}</span>
+                      <span className="text-[10.5px] text-[#646d7e] shrink-0">{d.host}</span>
                     </label>
                   );
                 })}
@@ -737,50 +830,59 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
             </div>
           </div>
 
-          {/* Results Table */}
+          {/* Results List Cards */}
           {syncResp && (
-            <div className="border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between flex-wrap gap-2 text-xs font-mono">
-                <span className="font-bold text-slate-800">
+            <div className="my-card p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+                <span className="font-extrabold text-[#11141c]">
                   {syncResp.dry_run ? 'Hasil Preview (Dry-Run — belum dikirim ke router)' : 'Hasil Sinkronisasi Wi-Fi'}
                 </span>
-                <div className="flex items-center gap-3 text-[11px]">
-                  <span className="text-emerald-700 font-bold">{syncResp.summary.success} berhasil</span>
-                  <span className="text-slate-500 font-semibold">{syncResp.summary.skipped} dilewati</span>
+                <div className="flex items-center gap-2 font-mono text-[11px]">
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#e6f7f1] text-[#0b805f] font-bold">
+                    {syncResp.summary.success} berhasil
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#eef1f6] text-[#646d7e] font-semibold">
+                    {syncResp.summary.skipped} dilewati
+                  </span>
                   {syncResp.summary.failed > 0 && (
-                    <span className="text-rose-600 font-bold">{syncResp.summary.failed} gagal</span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-[#fdecef] text-[#c22548] font-bold">
+                      {syncResp.summary.failed} gagal
+                    </span>
                   )}
                 </div>
               </div>
-              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 text-[11px] font-mono">
+              <div className="max-h-64 overflow-y-auto space-y-2 pr-0.5 text-[11px] font-mono">
                 {syncResp.results.map((r) => (
-                  <div key={r.device_id} className="px-4 py-2 flex items-start justify-between gap-3">
+                  <div
+                    key={r.device_id}
+                    className="rounded-2xl px-3.5 py-2.5 bg-[#f6f8fc] border border-[#ebeff5] flex items-start justify-between gap-3"
+                  >
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-800">
-                        {r.device_name} <span className="font-normal text-slate-400">({r.host})</span>
+                      <div className="font-bold text-[#11141c]">
+                        {r.device_name} <span className="font-normal text-[#8b95a7]">({r.host})</span>
                       </div>
-                      <div className="text-slate-600 mt-0.5">{r.message}</div>
+                      <div className="text-[#475166] mt-0.5">{r.message}</div>
                       {r.actions.length > 0 && (
-                        <div className="text-[10px] text-slate-500 mt-0.5">
+                        <div className="text-[10.5px] text-[#646d7e] mt-0.5">
                           {r.actions.join(' · ')}
                         </div>
                       )}
                     </div>
                     <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                         r.status === 'ok'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          ? 'bg-[#e6f7f1] text-[#0b805f]'
                           : r.status === 'skipped'
-                          ? 'bg-slate-100 text-slate-600 border-slate-200'
-                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                          ? 'bg-[#eef1f6] text-[#646d7e]'
+                          : 'bg-[#fdecef] text-[#c22548]'
                       }`}
                     >
                       {r.status === 'ok' ? (
-                        <CheckCircle2 className="w-3 h-3" />
+                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                       ) : r.status === 'skipped' ? (
-                        <MinusCircle className="w-3 h-3" />
+                        <MinusCircle className="w-3 h-3" aria-hidden="true" />
                       ) : (
-                        <AlertTriangle className="w-3 h-3" />
+                        <AlertTriangle className="w-3 h-3" aria-hidden="true" />
                       )}
                       {r.status === 'ok' ? 'OK' : r.status === 'skipped' ? 'Lewati' : 'Gagal'}
                     </span>
@@ -792,16 +894,16 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 flex-wrap shrink-0">
-          <span className="text-[11px] font-mono text-slate-500">
-            Disarankan klik <b>Preview (Dry-Run)</b> terlebih dahulu sebelum mengirim ke seluruh AP.
+        <div className="px-5 sm:px-6 py-3.5 bg-white border-t border-[#e6eaf2] flex items-center justify-between gap-3 flex-wrap shrink-0">
+          <span className="text-xs text-[#646d7e]">
+            Disarankan klik <strong className="text-[#11141c]">Pratinjau (Simulasi)</strong> dulu sebelum menerapkan ke AP terpilih.
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               disabled={running}
               onClick={onClose}
-              className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 rounded-full bg-[#f2f4f8] hover:bg-[#e6eaf2] text-[#333c4d] text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
             >
               Tutup
             </button>
@@ -809,19 +911,33 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
               type="button"
               disabled={running || selectedIds.size === 0}
               onClick={() => runSync(true)}
-              className="px-3.5 py-2 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+              className="px-4 py-2 rounded-full bg-[#d7dfef] hover:bg-[#c8d2e6] text-[#11141c] text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5"
             >
-              {running ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}
-              <span>Preview (Dry-Run)</span>
+              {running ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : null}
+              <span>Pratinjau (Simulasi)</span>
             </button>
             <button
               type="button"
               disabled={running || selectedIds.size === 0}
               onClick={() => runSync(false)}
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5 shadow-xs"
+              className={`px-5 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5 ${
+                action === 'delete_ssid'
+                  ? 'bg-[#d9385a] hover:bg-[#b91c41] text-white'
+                  : 'my-pill-dark'
+              }`}
             >
-              {running ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Wifi className="w-3.5 h-3.5" />}
-              <span>Terapkan ke {selectedIds.size} AP</span>
+              {running ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : action === 'delete_ssid' ? (
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {action === 'delete_ssid'
+                  ? `Hapus dari ${selectedIds.size} AP`
+                  : `Terapkan ke ${selectedIds.size} AP`}
+              </span>
             </button>
           </div>
         </div>
@@ -832,11 +948,11 @@ export const FleetWifiSyncModal: React.FC<FleetWifiSyncModalProps> = ({
 
       <ConfirmModal
         isOpen={!!confirmSyncMsg}
-        title="Terapkan Sinkronisasi Wi-Fi?"
+        title={action === 'delete_ssid' ? 'Hapus SSID dari AP Terpilih?' : 'Terapkan Sinkronisasi Wi-Fi?'}
         message={confirmSyncMsg || ''}
-        confirmText={`Terapkan ke ${selectedIds.size} AP`}
+        confirmText={action === 'delete_ssid' ? `Ya, Hapus dari ${selectedIds.size} AP` : `Terapkan ke ${selectedIds.size} AP`}
         cancelText="Batal"
-        type="warning"
+        type={action === 'delete_ssid' ? 'danger' : 'warning'}
         onConfirm={() => {
           setConfirmSyncMsg(null);
           executeSync(false);
