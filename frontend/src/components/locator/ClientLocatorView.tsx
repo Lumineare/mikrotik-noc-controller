@@ -22,6 +22,8 @@ import {
   SlidersHorizontal,
   Compass,
   Footprints,
+  Bell,
+  BellOff,
 } from 'lucide-react';
 import { ClientPresence, LocatorStats } from '../../types';
 import { api } from '../../api/client';
@@ -53,6 +55,9 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
   const [ssidGroupFilter, setSsidGroupFilter] = useState<SsidGroupFilter>('all');
   const [roamedOnly, setRoamedOnly] = useState(false);
   const [weakSignalOnly, setWeakSignalOnly] = useState(false);
+  const [watchedOnly, setWatchedOnly] = useState(false);
+  const [watchedCount, setWatchedCount] = useState(0);
+  const [togglingWatchMac, setTogglingWatchMac] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'last_seen' | 'signal' | 'roams' | 'name'>('last_seen');
 
   // Selected client for Roaming Trail Drawer
@@ -87,17 +92,21 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
         ssid_group: ssidGroupFilter,
         roamed_only: roamedOnly,
         weak_signal: weakSignalOnly,
+        watched_only: watchedOnly,
         sort: sortBy,
         limit: 150,
       });
       setClients(res.clients || []);
       setTotalCount(res.total || 0);
+      if (typeof res.watched_count === 'number') {
+        setWatchedCount(res.watched_count);
+      }
     } catch (err) {
       console.error('Failed to load locator clients:', err);
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, statusFilter, bandFilter, ssidGroupFilter, roamedOnly, weakSignalOnly, sortBy]);
+  }, [searchQuery, statusFilter, bandFilter, ssidGroupFilter, roamedOnly, weakSignalOnly, watchedOnly, sortBy]);
 
   // Initial load
   useEffect(() => {
@@ -117,15 +126,35 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
         ssid_group: ssidGroupFilter,
         roamed_only: roamedOnly,
         weak_signal: weakSignalOnly,
+        watched_only: watchedOnly,
         sort: sortBy,
         limit: 150,
       }).then((res) => {
         setClients(res.clients || []);
         setTotalCount(res.total || 0);
+        if (typeof res.watched_count === 'number') {
+          setWatchedCount(res.watched_count);
+        }
       }).catch(() => {});
     }, 15000);
     return () => clearInterval(interval);
-  }, [loadStats, searchQuery, statusFilter, bandFilter, ssidGroupFilter, roamedOnly, weakSignalOnly, sortBy]);
+  }, [loadStats, searchQuery, statusFilter, bandFilter, ssidGroupFilter, roamedOnly, weakSignalOnly, watchedOnly, sortBy]);
+
+  const handleToggleWatch = async (client: ClientPresence) => {
+    setTogglingWatchMac(client.mac);
+    try {
+      if (client.is_watched) {
+        await api.removeClientWatch(client.mac);
+      } else {
+        await api.addClientWatch({ mac: client.mac, label: client.device_name, notify_telegram: true });
+      }
+      await loadClients();
+    } catch (err) {
+      console.error('Failed to toggle client watch:', err);
+    } finally {
+      setTogglingWatchMac(null);
+    }
+  };
 
   // Manual Trigger Fleet Scan Now
   const handleScanNow = async () => {
@@ -318,7 +347,7 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari MAC, IP, Nama Klien, Brand (Samsung, Apple, Xiaomi), atau AP..."
+              placeholder="Cari via IP (192.168.x.x), MAC (AA:BB / AA-BB / AABB), Nama, Brand, atau AP..."
               className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-blue-600 focus:bg-white transition-all font-mono placeholder:font-sans"
             />
             {searchQuery && (
@@ -446,6 +475,19 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
           >
             <AlertTriangle className="w-3.5 h-3.5" />
             <span>Sinyal Lemah (&lt; -75 dBm)</span>
+          </button>
+
+          <button
+            onClick={() => setWatchedOnly(!watchedOnly)}
+            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ${
+              watchedOnly
+                ? 'bg-indigo-600 text-white font-semibold shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+            title="Tampilkan klien yang dipantau real-time ke Telegram (/track)"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>Dipantau Telegram ({watchedCount})</span>
           </button>
 
           <div className="ml-auto text-xs text-slate-500 font-mono">
@@ -638,7 +680,25 @@ export const ClientLocatorView: React.FC<ClientLocatorViewProps> = ({ onSelectFl
                       </td>
 
                       {/* Actions */}
-                      <td className="py-3 px-4 text-right space-x-1.5">
+                      <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          onClick={() => handleToggleWatch(c)}
+                          disabled={togglingWatchMac === c.mac}
+                          className={`px-2 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer inline-flex items-center gap-1 shadow-2xs disabled:opacity-60 ${
+                            c.is_watched
+                              ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200'
+                          }`}
+                          title={
+                            c.is_watched
+                              ? 'Sedang dipantau real-time ke Telegram (klik untuk berhenti)'
+                              : 'Aktifkan notifikasi Telegram real-time jika klien ini pindah AP atau putus'
+                          }
+                        >
+                          {c.is_watched ? <BellOff className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+                          <span>{c.is_watched ? 'Dipantau' : 'Track'}</span>
+                        </button>
+
                         <button
                           onClick={() => setSelectedMacForTrail(c.mac)}
                           className="px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 shadow-2xs"

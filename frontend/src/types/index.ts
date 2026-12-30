@@ -632,6 +632,11 @@ export interface TelegramConfig {
   bot_token_masked?: string;
   has_token?: boolean;
   chat_id: string;
+  bot_control_enabled?: boolean;
+  allowed_chat_ids?: string[];
+  bot_poller_running?: boolean;
+  bot_username?: string;
+  bot_last_error?: string;
   notify_on_down: boolean;
   notify_on_recovery: boolean;
   notify_on_high_cpu: boolean;
@@ -699,6 +704,7 @@ export interface ClientPresence {
   floor_x?: number;
   floor_y?: number;
   has_floor_map?: boolean;
+  is_watched?: boolean;
 }
 
 export interface RoamingEvent {

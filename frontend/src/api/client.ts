@@ -844,10 +844,11 @@ export const api = {
     ap_id?: string;
     roamed_only?: boolean;
     weak_signal?: boolean;
+    watched_only?: boolean;
     sort?: string;
     limit?: number;
     offset?: number;
-  }): Promise<{ status: string; total: number; limit: number; offset: number; clients: ClientPresence[] }> {
+  }): Promise<{ status: string; total: number; watched_count?: number; limit: number; offset: number; clients: ClientPresence[] }> {
     const q = new URLSearchParams();
     if (params?.query) q.append('query', params.query);
     if (params?.status) q.append('status', params.status);
@@ -857,11 +858,29 @@ export const api = {
     if (params?.ap_id) q.append('ap_id', params.ap_id);
     if (params?.roamed_only) q.append('roamed_only', 'true');
     if (params?.weak_signal) q.append('weak_signal', 'true');
+    if (params?.watched_only) q.append('watched_only', 'true');
     if (params?.sort) q.append('sort', params.sort);
     if (params?.limit) q.append('limit', String(params.limit));
     if (params?.offset) q.append('offset', String(params.offset));
 
     const res = await fetch(`${BASE_URL}/api/clients/locator?${q.toString()}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  async addClientWatch(payload: { mac?: string; query?: string; label?: string; notify_telegram?: boolean }): Promise<{ status: string; watch: any }> {
+    const res = await fetch(`${BASE_URL}/api/clients/watch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async removeClientWatch(mac: string): Promise<{ status: string; mac: string; deleted: boolean }> {
+    const res = await fetch(`${BASE_URL}/api/clients/watch/${encodeURIComponent(mac)}`, {
+      method: 'DELETE',
       headers: { ...getAuthHeaders() },
     });
     return handleResponse(res);

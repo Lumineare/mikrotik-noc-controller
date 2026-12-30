@@ -221,6 +221,21 @@ def init_noc_db():
                 updated_at REAL NOT NULL
             )
         """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS client_watches (
+                mac TEXT PRIMARY KEY,
+                label TEXT DEFAULT '',
+                chat_id TEXT DEFAULT '',
+                notify_telegram INTEGER DEFAULT 1,
+                last_ap_id TEXT DEFAULT '',
+                last_ap_name TEXT DEFAULT '',
+                last_status TEXT DEFAULT '',
+                last_signal_dbm INTEGER,
+                last_weak_alert_ts REAL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_ai_sessions_upd ON ai_chat_sessions (updated_at DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_ai_msgs_sess ON ai_chat_messages (session_id, id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_ai_mem_upd ON ai_memories (updated_at DESC)")
@@ -229,8 +244,10 @@ def init_noc_db():
         c.execute("CREATE INDEX IF NOT EXISTS idx_alerts_time ON alert_history (created_at DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_presence_last_seen ON client_presence (last_seen DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_presence_ap ON client_presence (ap_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_presence_ip ON client_presence (ip)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_roam_mac ON client_roaming_events (mac, timestamp DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_roam_time ON client_roaming_events (timestamp DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_roam_ip ON client_roaming_events (to_ip, timestamp DESC)")
         try:
             cols = {r[1] for r in c.execute("PRAGMA table_info(client_presence)").fetchall()}
             if "is_randomized" not in cols:
@@ -3174,30 +3191,39 @@ def _record_fleet_clients_from_results(results: list[tuple]) -> dict:
 
     new_clients = 0
     roam_events = 0
+    watch_notifications: list[dict] = []
 
     with _DB_LOCK:
         try:
             conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
             c = conn.cursor()
 
-            c.execute("SELECT mac, ap_id, ap_name, signal_dbm, roam_count, first_seen FROM client_presence")
+            c.execute("SELECT mac, ap_id, ap_name, signal_dbm, roam_count, first_seen, status, ip FROM client_presence")
             existing = {
-                row[0]: {
-                    "ap_id": row[1],
-                    "ap_name": row[2],
-                    "signal_dbm": row[3],
-                    "roam_count": row[4],
-                    "first_seen": row[5],
+                row["mac"]: {
+                    "ap_id": row["ap_id"],
+                    "ap_name": row["ap_name"],
+                    "signal_dbm": row["signal_dbm"],
+                    "roam_count": row["roam_count"],
+                    "first_seen": row["first_seen"],
+                    "status": row["status"],
+                    "ip": row["ip"] or "",
                 }
                 for row in c.fetchall()
             }
+
+            c.execute("SELECT * FROM client_watches WHERE notify_telegram = 1")
+            watches = {row["mac"].upper(): dict(row) for row in c.fetchall()}
 
             for mac, item in client_map.items():
                 d = item["device"]
                 r = item["reg"]
                 sig_raw = item["sig_raw"]
                 sig_dbm = item["sig_dbm"]
-                ip = r.get("last-ip") or ""
+                raw_ip = (r.get("last-ip") or "").strip()
+                prev = existing.get(mac)
+                ip = raw_ip or (prev["ip"] if prev else "")
                 iface = r.get("interface") or ""
                 band = item.get("band") or ("5 GHz" if ("wlan2" in iface.lower() or "5g" in iface.lower()) else "2.4 GHz")
                 client_ssid = item.get("ssid") or ""
@@ -3228,21 +3254,43 @@ def _record_fleet_clients_from_results(results: list[tuple]) -> dict:
                         now, now_str, mac, d["id"], d["name"], sig_dbm, band, iface, client_ssid, ip,
                         f"Terhubung pertama kali ke {d['name']}"
                     ))
-                    existing[mac] = {"ap_id": d["id"], "ap_name": d["name"], "signal_dbm": sig_dbm, "roam_count": 0, "first_seen": now}
+                    existing[mac] = {
+                        "ap_id": d["id"], "ap_name": d["name"], "signal_dbm": sig_dbm,
+                        "roam_count": 0, "first_seen": now, "status": "online", "ip": ip,
+                    }
+                    if mac in watches:
+                        w = watches[mac]
+                        watch_notifications.append({
+                            "event": "ONLINE",
+                            "mac": mac,
+                            "ip": ip,
+                            "label": w.get("label") or dev_info["device_name"],
+                            "chat_id": w.get("chat_id") or "",
+                            "to_ap": d["name"],
+                            "ssid": client_ssid,
+                            "band": band,
+                            "signal_dbm": sig_dbm,
+                            "time_str": now_str,
+                        })
+                        c.execute(
+                            "UPDATE client_watches SET last_ap_id=?, last_ap_name=?, last_status='online', last_signal_dbm=?, updated_at=? WHERE mac=?",
+                            (d["id"], d["name"], sig_dbm, now, mac),
+                        )
                 else:
-                    prev = existing[mac]
+                    was_offline = (prev.get("status") == "offline")
                     if prev["ap_id"] != d["id"]:
                         roam_events += 1
                         new_roam_count = (prev.get("roam_count") or 0) + 1
                         c.execute("""
                             UPDATE client_presence SET
-                            ip = ?, device_name = ?, brand = ?, model_series = ?, device_type = ?, vendor = ?, is_randomized = ?,
+                            ip = CASE WHEN ? != '' THEN ? ELSE ip END,
+                            device_name = ?, brand = ?, model_series = ?, device_type = ?, vendor = ?, is_randomized = ?,
                             ap_id = ?, ap_name = ?, ap_host = ?, interface = ?, band = ?, ssid = ?,
                             signal_dbm = ?, signal_raw = ?, tx_rate = ?, rx_rate = ?, uptime = ?,
                             last_seen = ?, status = 'online', roam_count = ?
                             WHERE mac = ? AND (is_custom_name IS NULL OR is_custom_name = 0)
                         """, (
-                            ip, dev_info["device_name"], dev_info.get("brand", ""), dev_info.get("model_series", ""),
+                            ip, ip, dev_info["device_name"], dev_info.get("brand", ""), dev_info.get("model_series", ""),
                             dev_info.get("device_type", "unknown"), dev_info.get("vendor", ""),
                             1 if dev_info.get("is_randomized") else 0,
                             d["id"], d["name"], d["host"], iface, band, client_ssid,
@@ -3251,12 +3299,13 @@ def _record_fleet_clients_from_results(results: list[tuple]) -> dict:
                         ))
                         c.execute("""
                             UPDATE client_presence SET
+                            ip = CASE WHEN ? != '' THEN ? ELSE ip END,
                             ap_id = ?, ap_name = ?, ap_host = ?, interface = ?, band = ?, ssid = ?,
                             signal_dbm = ?, signal_raw = ?, tx_rate = ?, rx_rate = ?, uptime = ?,
                             last_seen = ?, status = 'online', roam_count = ?
                             WHERE mac = ? AND is_custom_name = 1
                         """, (
-                            d["id"], d["name"], d["host"], iface, band, client_ssid,
+                            ip, ip, d["id"], d["name"], d["host"], iface, band, client_ssid,
                             sig_dbm, sig_raw, r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""),
                             now, new_roam_count, mac
                         ))
@@ -3270,18 +3319,43 @@ def _record_fleet_clients_from_results(results: list[tuple]) -> dict:
                             d["id"], d["name"], sig_dbm, band, iface, client_ssid, ip,
                             f"Roaming dari {prev['ap_name']} ({prev.get('signal_dbm')} dBm) ke {d['name']} ({sig_dbm} dBm)"
                         ))
-                        existing[mac] = {"ap_id": d["id"], "ap_name": d["name"], "signal_dbm": sig_dbm, "roam_count": new_roam_count, "first_seen": prev.get("first_seen", now)}
+                        if mac in watches:
+                            w = watches[mac]
+                            watch_notifications.append({
+                                "event": "ROAMED",
+                                "mac": mac,
+                                "ip": ip,
+                                "label": w.get("label") or dev_info["device_name"],
+                                "chat_id": w.get("chat_id") or "",
+                                "from_ap": prev["ap_name"],
+                                "from_signal_dbm": prev.get("signal_dbm"),
+                                "to_ap": d["name"],
+                                "ssid": client_ssid,
+                                "band": band,
+                                "signal_dbm": sig_dbm,
+                                "time_str": now_str,
+                            })
+                            c.execute(
+                                "UPDATE client_watches SET last_ap_id=?, last_ap_name=?, last_status='online', last_signal_dbm=?, updated_at=? WHERE mac=?",
+                                (d["id"], d["name"], sig_dbm, now, mac),
+                            )
+                        existing[mac] = {
+                            "ap_id": d["id"], "ap_name": d["name"], "signal_dbm": sig_dbm,
+                            "roam_count": new_roam_count, "first_seen": prev.get("first_seen", now),
+                            "status": "online", "ip": ip,
+                        }
                     else:
                         # Refresh identity, interface, band, and ssid fields too
                         c.execute("""
                             UPDATE client_presence SET
-                            ip = ?, device_name = ?, brand = ?, model_series = ?, device_type = ?, vendor = ?, is_randomized = ?,
+                            ip = CASE WHEN ? != '' THEN ? ELSE ip END,
+                            device_name = ?, brand = ?, model_series = ?, device_type = ?, vendor = ?, is_randomized = ?,
                             interface = ?, band = ?, ssid = ?,
                             signal_dbm = ?, signal_raw = ?, tx_rate = ?, rx_rate = ?, uptime = ?,
                             last_seen = ?, status = 'online'
                             WHERE mac = ? AND (is_custom_name IS NULL OR is_custom_name = 0)
                         """, (
-                            ip, dev_info["device_name"], dev_info.get("brand", ""), dev_info.get("model_series", ""),
+                            ip, ip, dev_info["device_name"], dev_info.get("brand", ""), dev_info.get("model_series", ""),
                             dev_info.get("device_type", "unknown"), dev_info.get("vendor", ""),
                             1 if dev_info.get("is_randomized") else 0,
                             iface, band, client_ssid,
@@ -3290,23 +3364,90 @@ def _record_fleet_clients_from_results(results: list[tuple]) -> dict:
                         ))
                         c.execute("""
                             UPDATE client_presence SET
-                            ip = ?, interface = ?, band = ?, ssid = ?,
+                            ip = CASE WHEN ? != '' THEN ? ELSE ip END,
+                            interface = ?, band = ?, ssid = ?,
                             signal_dbm = ?, signal_raw = ?, tx_rate = ?, rx_rate = ?, uptime = ?,
                             last_seen = ?, status = 'online'
                             WHERE mac = ? AND is_custom_name = 1
                         """, (
-                            ip, iface, band, client_ssid,
+                            ip, ip, iface, band, client_ssid,
                             sig_dbm, sig_raw, r.get("tx-rate", ""), r.get("rx-rate", ""), r.get("uptime", ""),
                             now, mac
                         ))
+                        if mac in watches:
+                            w = watches[mac]
+                            if was_offline or (w.get("last_status") == "offline"):
+                                watch_notifications.append({
+                                    "event": "ONLINE",
+                                    "mac": mac,
+                                    "ip": ip,
+                                    "label": w.get("label") or dev_info["device_name"],
+                                    "chat_id": w.get("chat_id") or "",
+                                    "to_ap": d["name"],
+                                    "ssid": client_ssid,
+                                    "band": band,
+                                    "signal_dbm": sig_dbm,
+                                    "time_str": now_str,
+                                })
+                            elif sig_dbm is not None and sig_dbm <= -78 and (now - float(w.get("last_weak_alert_ts") or 0)) >= 600:
+                                watch_notifications.append({
+                                    "event": "WEAK_SIGNAL",
+                                    "mac": mac,
+                                    "ip": ip,
+                                    "label": w.get("label") or dev_info["device_name"],
+                                    "chat_id": w.get("chat_id") or "",
+                                    "to_ap": d["name"],
+                                    "ssid": client_ssid,
+                                    "band": band,
+                                    "signal_dbm": sig_dbm,
+                                    "time_str": now_str,
+                                })
+                                c.execute("UPDATE client_watches SET last_weak_alert_ts=? WHERE mac=?", (now, mac))
+                            c.execute(
+                                "UPDATE client_watches SET last_ap_id=?, last_ap_name=?, last_status='online', last_signal_dbm=?, updated_at=? WHERE mac=?",
+                                (d["id"], d["name"], sig_dbm, now, mac),
+                            )
 
             # Mark inactive clients (> 180s without sight) as offline
             cutoff = now - 180
+            if watches:
+                c.execute(
+                    "SELECT mac, ip, device_name, ap_name, ssid, band, signal_dbm FROM client_presence WHERE last_seen < ? AND status = 'online'",
+                    (cutoff,),
+                )
+                for gone in c.fetchall():
+                    gmac = gone["mac"].upper()
+                    if gmac in watches:
+                        w = watches[gmac]
+                        watch_notifications.append({
+                            "event": "OFFLINE",
+                            "mac": gmac,
+                            "ip": gone["ip"] or "",
+                            "label": w.get("label") or gone["device_name"] or gmac,
+                            "chat_id": w.get("chat_id") or "",
+                            "from_ap": gone["ap_name"] or "",
+                            "ssid": gone["ssid"] or "",
+                            "band": gone["band"] or "",
+                            "signal_dbm": gone["signal_dbm"],
+                            "time_str": now_str,
+                        })
+                        c.execute(
+                            "UPDATE client_watches SET last_status='offline', updated_at=? WHERE mac=?",
+                            (now, gmac),
+                        )
             c.execute("UPDATE client_presence SET status = 'offline' WHERE last_seen < ? AND status = 'online'", (cutoff,))
             conn.commit()
             conn.close()
         except Exception as ex:
             print(f"Error in probe_fleet_clients_and_record: {ex}")
+
+    if watch_notifications:
+        threading.Thread(
+            target=_notify_watched_client_events,
+            args=(watch_notifications,),
+            daemon=True,
+            name="ClientWatchNotify",
+        ).start()
 
     # Enrich identities from the network itself (reverse DNS / NetBIOS) secara asinkron
     # dan di-throttle tiap 3 menit supaya tidak memblokir Unified Collector atau endpoint API.
@@ -3350,6 +3491,414 @@ def probe_fleet_clients_and_record():
     return snap.get("roaming", {"status": "ok", "total_seen": 0, "new_clients": 0, "roams_detected": 0})
 
 
+# ---------------------------------------------------------------- Client Search & Real-Time Watch Helpers
+def _extract_mac_hex(raw: str) -> str:
+    """Normalisasi input MAC (XX:XX, XX-XX, XXXX.XXXX, atau hex polos) menjadi uppercase hex tanpa pemisah."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    # Hindari salah deteksi IPv4 (hanya angka + titik dengan 3 titik atau segmen desimal)
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){1,3}\.?", s):
+        return ""
+    cleaned = re.sub(r"[:\-\.\s]", "", s).upper()
+    if 2 <= len(cleaned) <= 12 and re.fullmatch(r"[0-9A-F]+", cleaned):
+        # Jika panjang pendek tanpa pemisah & semua digit (misal "2026" atau "2277"),
+        # hanya anggap MAC jika memang ada pemisah atau panjang >= 4 dengan huruf A-F atau panjang == 12
+        has_sep = any(ch in s for ch in (":", "-", "."))
+        has_alpha = any(ch in "ABCDEF" for ch in cleaned)
+        if has_sep or has_alpha or len(cleaned) == 12:
+            return cleaned
+    return ""
+
+
+def _format_mac_colon(raw: str) -> str:
+    """Konversi MAC 12-hex ke format standar XX:XX:XX:XX:XX:XX; jika belum 12-hex kembalikan uppercase."""
+    s = (raw or "").strip().upper()
+    hx = re.sub(r"[:\-\.\s]", "", s)
+    if len(hx) == 12 and re.fullmatch(r"[0-9A-F]{12}", hx):
+        return ":".join(hx[i:i + 2] for i in range(0, 12, 2))
+    return s
+
+
+def _is_ipv4_like(raw: str) -> bool:
+    s = (raw or "").strip()
+    return bool(re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){1,3}\.?", s))
+
+
+def _format_ago_id(ts: float | None) -> str:
+    if not ts:
+        return "-"
+    diff = max(0, int(time.time() - float(ts)))
+    if diff < 60:
+        return f"{diff} dtk lalu"
+    if diff < 3600:
+        return f"{diff // 60} mnt lalu"
+    if diff < 86400:
+        return f"{diff // 3600} jam lalu"
+    return f"{diff // 86400} hari lalu"
+
+
+def db_get_watched_macs() -> dict[str, dict]:
+    with _DB_LOCK:
+        try:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT * FROM client_watches ORDER BY created_at DESC").fetchall()
+            conn.close()
+            return {r["mac"].upper(): dict(r) for r in rows}
+        except Exception:
+            return {}
+
+
+def db_upsert_client_watch(mac: str, chat_id: str = "", label: str = "", notify_telegram: bool = True) -> dict:
+    mac_norm = _format_mac_colon(mac)
+    now = time.time()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.row_factory = sqlite3.Row
+        c = conn.cursor()
+        cur_row = c.execute("SELECT * FROM client_presence WHERE mac = ?", (mac_norm,)).fetchone()
+        cur_dict = dict(cur_row) if cur_row else {}
+        eff_label = (label or "").strip() or cur_dict.get("device_name") or mac_norm
+        eff_chat = str(chat_id or "").strip()
+        if not eff_chat:
+            try:
+                eff_chat = str(load_telegram_config().get("chat_id") or "").strip()
+            except Exception:
+                eff_chat = ""
+        existing = c.execute("SELECT created_at FROM client_watches WHERE mac = ?", (mac_norm,)).fetchone()
+        created_at = float(existing["created_at"]) if existing else now
+        c.execute(
+            """
+            INSERT OR REPLACE INTO client_watches
+            (mac, label, chat_id, notify_telegram, last_ap_id, last_ap_name, last_status, last_signal_dbm,
+             last_weak_alert_ts, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT last_weak_alert_ts FROM client_watches WHERE mac = ?), 0), ?, ?)
+            """,
+            (
+                mac_norm,
+                eff_label,
+                eff_chat,
+                1 if notify_telegram else 0,
+                cur_dict.get("ap_id") or "",
+                cur_dict.get("ap_name") or "",
+                cur_dict.get("status") or "unknown",
+                cur_dict.get("signal_dbm"),
+                mac_norm,
+                created_at,
+                now,
+            ),
+        )
+        conn.commit()
+        saved = dict(c.execute("SELECT * FROM client_watches WHERE mac = ?", (mac_norm,)).fetchone())
+        conn.close()
+    return saved
+
+
+def db_delete_client_watch(mac: str) -> bool:
+    mac_norm = _format_mac_colon(mac)
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        cur = conn.execute("DELETE FROM client_watches WHERE mac = ?", (mac_norm,))
+        deleted = cur.rowcount > 0
+        conn.commit()
+        conn.close()
+    return deleted
+
+
+def db_clear_client_watches(chat_id: str | None = None) -> int:
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        if chat_id:
+            cur = conn.execute("DELETE FROM client_watches WHERE chat_id = ? OR chat_id = ''", (str(chat_id),))
+        else:
+            cur = conn.execute("DELETE FROM client_watches")
+        cnt = cur.rowcount
+        conn.commit()
+        conn.close()
+    return cnt
+
+
+def search_wifi_clients(
+    query: str,
+    status: str = "all",
+    limit: int = 20,
+    live_fallback: bool = False,
+    force_live: bool = False,
+) -> dict:
+    """Cari klien Wi-Fi secara fleksibel lewat IP (penuh/sebagian), MAC (format apa pun), atau nama perangkat."""
+    q_raw = (query or "").strip()
+    if not q_raw:
+        return {"query": "", "mode": "empty", "clients": [], "total": 0, "did_live_poll": False}
+
+    did_live_poll = False
+    if force_live:
+        try:
+            probe_fleet_clients_and_record()
+            did_live_poll = True
+        except Exception:
+            pass
+
+    mac_hex = _extract_mac_hex(q_raw)
+    mac_colon = _format_mac_colon(q_raw) if len(mac_hex) == 12 else ""
+    is_ip = _is_ipv4_like(q_raw)
+    mode = "mac" if mac_hex else ("ip" if is_ip else "text")
+
+    def _run_db_search() -> list[dict]:
+        with _DB_LOCK:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
+            c = conn.cursor()
+
+            watches = {r["mac"].upper(): dict(r) for r in c.execute("SELECT * FROM client_watches").fetchall()}
+
+            or_clauses = [
+                "UPPER(mac) LIKE ?",
+                "ip LIKE ?",
+                "LOWER(COALESCE(device_name, '')) LIKE ?",
+                "LOWER(COALESCE(brand, '')) LIKE ?",
+                "LOWER(COALESCE(model_series, '')) LIKE ?",
+                "LOWER(COALESCE(vendor, '')) LIKE ?",
+                "LOWER(COALESCE(ap_name, '')) LIKE ?",
+                "LOWER(COALESCE(ssid, '')) LIKE ?",
+            ]
+            q_like = f"%{q_raw}%"
+            q_lower = f"%{q_raw.lower()}%"
+            params: list = [
+                f"%{q_raw.upper()}%",
+                q_like,
+                q_lower,
+                q_lower,
+                q_lower,
+                q_lower,
+                q_lower,
+                q_lower,
+            ]
+            if mac_hex:
+                or_clauses.append("REPLACE(UPPER(mac), ':', '') LIKE ?")
+                params.append(f"%{mac_hex}%")
+
+            # Jika pencarian berupa IP, cek juga riwayat to_ip di client_roaming_events (7 hari terakhir)
+            hist_macs_by_ip: dict[str, str] = {}
+            if is_ip:
+                since_ts = time.time() - 7 * 86400
+                ev_rows = c.execute(
+                    """
+                    SELECT mac, to_ip, MAX(timestamp) as max_ts
+                    FROM client_roaming_events
+                    WHERE timestamp >= ? AND to_ip LIKE ?
+                    GROUP BY mac
+                    ORDER BY max_ts DESC
+                    LIMIT 20
+                    """,
+                    (since_ts, q_like),
+                ).fetchall()
+                for er in ev_rows:
+                    hist_macs_by_ip[er["mac"].upper()] = er["to_ip"] or ""
+                if hist_macs_by_ip:
+                    placeholders = ",".join("?" for _ in hist_macs_by_ip)
+                    or_clauses.append(f"mac IN ({placeholders})")
+                    params.extend(list(hist_macs_by_ip.keys()))
+
+            where_parts = [f"({' OR '.join(or_clauses)})"]
+            if status in ("online", "offline"):
+                where_parts.append("status = ?")
+                params.append(status)
+
+            # Skor kecocokan agar exact IP / exact MAC & online selalu di paling atas
+            order_sql = """
+                CASE
+                    WHEN ip = ? THEN 0
+                    WHEN UPPER(mac) = ? THEN 0
+                    WHEN ? != '' AND REPLACE(UPPER(mac), ':', '') = ? THEN 0
+                    WHEN status = 'online' THEN 1
+                    ELSE 2
+                END ASC,
+                CASE WHEN status = 'online' THEN 0 ELSE 1 END ASC,
+                last_seen DESC
+            """
+            order_params = [q_raw, mac_colon or q_raw.upper(), mac_hex, mac_hex]
+            sql = f"SELECT * FROM client_presence WHERE {' AND '.join(where_parts)} ORDER BY {order_sql} LIMIT ?"
+            rows = c.execute(sql, params + order_params + [max(1, min(limit, 100))]).fetchall()
+            conn.close()
+
+        out: list[dict] = []
+        for r in rows:
+            item = enrich_client_floor_info(dict(r))
+            mac_u = (item.get("mac") or "").upper()
+            w = watches.get(mac_u)
+            item["is_watched"] = bool(w)
+            item["watch_info"] = w
+            item["last_seen_str"] = (
+                datetime.datetime.fromtimestamp(item["last_seen"]).strftime("%Y-%m-%d %H:%M:%S")
+                if item.get("last_seen")
+                else "-"
+            )
+            item["last_seen_ago"] = _format_ago_id(item.get("last_seen"))
+            if mac_u in hist_macs_by_ip and (item.get("ip") or "") != hist_macs_by_ip[mac_u]:
+                item["matched_historical_ip"] = hist_macs_by_ip[mac_u]
+            out.append(item)
+        return out
+
+    clients = _run_db_search()
+    has_online = any(c.get("status") == "online" for c in clients)
+    if live_fallback and not did_live_poll and (not clients or (mode in ("ip", "mac") and not has_online)):
+        try:
+            probe_fleet_clients_and_record()
+            did_live_poll = True
+            clients = _run_db_search()
+        except Exception:
+            pass
+
+    return {
+        "query": q_raw,
+        "mode": mode,
+        "normalized_mac_hex": mac_hex or None,
+        "total": len(clients),
+        "did_live_poll": did_live_poll,
+        "clients": clients,
+    }
+
+
+def get_client_trail_records(mac: str, limit: int = 100) -> tuple[dict | None, list[dict]]:
+    """Ambil data klien + riwayat roaming berdasarkan MAC (format fleksibel)."""
+    mac_norm = _format_mac_colon(mac)
+    mac_hex = _extract_mac_hex(mac)
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.row_factory = sqlite3.Row
+        c = conn.cursor()
+        row = c.execute("SELECT * FROM client_presence WHERE mac = ?", (mac_norm,)).fetchone()
+        if not row and mac_hex:
+            row = c.execute(
+                "SELECT * FROM client_presence WHERE REPLACE(UPPER(mac), ':', '') = ? LIMIT 1",
+                (mac_hex,),
+            ).fetchone()
+        if not row:
+            conn.close()
+            return None, []
+        client_dict = enrich_client_floor_info(dict(row))
+        real_mac = client_dict["mac"]
+        w = c.execute("SELECT * FROM client_watches WHERE mac = ?", (real_mac,)).fetchone()
+        client_dict["is_watched"] = bool(w)
+        client_dict["last_seen_str"] = (
+            datetime.datetime.fromtimestamp(client_dict["last_seen"]).strftime("%Y-%m-%d %H:%M:%S")
+            if client_dict.get("last_seen")
+            else "-"
+        )
+        client_dict["last_seen_ago"] = _format_ago_id(client_dict.get("last_seen"))
+        events = [
+            dict(r)
+            for r in c.execute(
+                "SELECT * FROM client_roaming_events WHERE mac = ? ORDER BY timestamp DESC LIMIT ?",
+                (real_mac, max(1, min(limit, 200))),
+            ).fetchall()
+        ]
+        conn.close()
+
+    floors_data = load_floors_data()
+    placements = {p.get("device_id"): p for p in floors_data.get("placements", [])}
+    floors_map = {f.get("id"): f.get("name") for f in floors_data.get("floors", [])}
+
+    enriched_events = []
+    for ev in events:
+        p_to = placements.get(ev.get("to_ap_id"))
+        p_from = placements.get(ev.get("from_ap_id"))
+        to_floor = (
+            {"floor_id": p_to.get("floor_id"), "floor_name": floors_map.get(p_to.get("floor_id")), "x": p_to.get("x"), "y": p_to.get("y")}
+            if p_to
+            else None
+        )
+        from_floor = (
+            {"floor_id": p_from.get("floor_id"), "floor_name": floors_map.get(p_from.get("floor_id")), "x": p_from.get("x"), "y": p_from.get("y")}
+            if p_from
+            else None
+        )
+        delta_signal = None
+        if ev.get("to_signal_dbm") is not None and ev.get("from_signal_dbm") is not None:
+            delta_signal = ev["to_signal_dbm"] - ev["from_signal_dbm"]
+        enriched_events.append({**ev, "delta_signal": delta_signal, "to_floor": to_floor, "from_floor": from_floor})
+
+    return client_dict, enriched_events
+
+
+def _notify_watched_client_events(events: list[dict]):
+    """Kirim notifikasi real-time ke Telegram untuk klien yang sedang dipantau (/track)."""
+    if not events:
+        return
+    try:
+        cfg = load_telegram_config()
+        token = (cfg.get("bot_token") or "").strip()
+        default_chat = str(cfg.get("chat_id") or "").strip()
+        if not token:
+            return
+    except Exception:
+        return
+
+    for ev in events:
+        chat_id = str(ev.get("chat_id") or default_chat).strip()
+        if not chat_id:
+            continue
+        mac = ev["mac"]
+        mac_hex = mac.replace(":", "")
+        lbl = _tg_escape(ev.get("label") or mac)
+        ip_str = _tg_escape(ev.get("ip") or "-")
+        sig = ev.get("signal_dbm")
+        sig_str = f"{sig} dBm" if sig is not None else "-"
+        ssid = _tg_escape(ev.get("ssid") or "-")
+        band = _tg_escape(ev.get("band") or "-")
+        ev_type = ev.get("event")
+
+        if ev_type == "ROAMED":
+            from_sig = ev.get("from_signal_dbm")
+            from_s = f" ({from_sig} dBm)" if from_sig is not None else ""
+            text = (
+                f"👣 <b>KLIEN PINDAH AP (ROAMING)</b>\n"
+                f"Perangkat: <b>{lbl}</b>\n"
+                f"MAC: <code>{mac}</code> · IP: <code>{ip_str}</code>\n"
+                f"Dari: {_tg_escape(ev.get('from_ap') or '-')}{from_s}\n"
+                f"Ke: <b>{_tg_escape(ev.get('to_ap') or '-')}</b> ({sig_str})\n"
+                f"SSID: <b>{ssid}</b> ({band}) · {ev.get('time_str', '')}"
+            )
+        elif ev_type == "ONLINE":
+            text = (
+                f"🟢 <b>KLIEN TERHUBUNG KEMBALI</b>\n"
+                f"Perangkat: <b>{lbl}</b>\n"
+                f"MAC: <code>{mac}</code> · IP: <code>{ip_str}</code>\n"
+                f"AP: <b>{_tg_escape(ev.get('to_ap') or '-')}</b> ({sig_str})\n"
+                f"SSID: <b>{ssid}</b> ({band}) · {ev.get('time_str', '')}"
+            )
+        elif ev_type == "OFFLINE":
+            text = (
+                f"🔴 <b>KLIEN TERPUTUS / OFFLINE</b>\n"
+                f"Perangkat: <b>{lbl}</b>\n"
+                f"MAC: <code>{mac}</code> · IP: <code>{ip_str}</code>\n"
+                f"AP Terakhir: <b>{_tg_escape(ev.get('from_ap') or '-')}</b>\n"
+                f"SSID: {ssid} · {ev.get('time_str', '')}"
+            )
+        elif ev_type == "WEAK_SIGNAL":
+            text = (
+                f"⚠️ <b>SINYAL KLIEN LEMAH ({sig_str})</b>\n"
+                f"Perangkat: <b>{lbl}</b>\n"
+                f"MAC: <code>{mac}</code> · IP: <code>{ip_str}</code>\n"
+                f"AP: <b>{_tg_escape(ev.get('to_ap') or '-')}</b> · SSID: {ssid} ({band})"
+            )
+        else:
+            continue
+
+        kb = {
+            "inline_keyboard": [[
+                {"text": "🔄 Cek Posisi", "callback_data": f"cl_ref:{mac_hex}"},
+                {"text": "👣 Riwayat", "callback_data": f"cl_trail:{mac_hex}"},
+                {"text": "🔕 Stop Pantau", "callback_data": f"cl_unwatch:{mac_hex}"},
+            ]]
+        }
+        try:
+            _tg_send(token, chat_id, text, reply_markup=kb)
+        except Exception as e:
+            print(f"[CLIENT-WATCH] gagal kirim alert Telegram untuk {mac}: {e}")
+
+
 # Standalone ClientRoamingTracker thread digantikan oleh UnifiedFleetCollector
 # supaya tidak membuka koneksi API ganda ke setiap AP.
 
@@ -3364,6 +3913,7 @@ def api_clients_locator(
     ap_id: str = "",
     roamed_only: bool = False,
     weak_signal: bool = False,
+    watched_only: bool = False,
     sort: str = "last_seen",
     limit: int = 150,
     offset: int = 0
@@ -3374,16 +3924,35 @@ def api_clients_locator(
             conn.row_factory = sqlite3.Row
             c = conn.cursor()
 
+            watched_macs = {r["mac"].upper() for r in c.execute("SELECT mac FROM client_watches").fetchall()}
+
             conditions = []
             params = []
 
             if query.strip():
-                q = f"%{query.strip()}%"
-                conditions.append("""(
-                    mac LIKE ? OR ip LIKE ? OR device_name LIKE ? OR brand LIKE ? 
-                    OR model_series LIKE ? OR vendor LIKE ? OR ap_name LIKE ? OR ssid LIKE ?
-                )""")
+                q_raw = query.strip()
+                q = f"%{q_raw}%"
+                mac_hex = _extract_mac_hex(q_raw)
+                or_parts = [
+                    "mac LIKE ?",
+                    "ip LIKE ?",
+                    "device_name LIKE ?",
+                    "brand LIKE ?",
+                    "model_series LIKE ?",
+                    "vendor LIKE ?",
+                    "ap_name LIKE ?",
+                    "ssid LIKE ?",
+                ]
                 params.extend([q, q, q, q, q, q, q, q])
+                if mac_hex:
+                    or_parts.append("REPLACE(UPPER(mac), ':', '') LIKE ?")
+                    params.append(f"%{mac_hex}%")
+                if _is_ipv4_like(q_raw):
+                    or_parts.append(
+                        "mac IN (SELECT DISTINCT mac FROM client_roaming_events WHERE to_ip LIKE ? AND timestamp >= ?)"
+                    )
+                    params.extend([q, time.time() - 7 * 86400])
+                conditions.append(f"({' OR '.join(or_parts)})")
 
             if status in ["online", "offline"]:
                 conditions.append("status = ?")
@@ -3426,6 +3995,9 @@ def api_clients_locator(
             if weak_signal:
                 conditions.append("status = 'online' AND signal_dbm IS NOT NULL AND signal_dbm < -75")
 
+            if watched_only:
+                conditions.append("mac IN (SELECT mac FROM client_watches)")
+
             where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
             sort_map = {
@@ -3449,18 +4021,87 @@ def api_clients_locator(
                 LIMIT ? OFFSET ?
             """
             c.execute(query_sql, params + [limit, offset])
-            rows = [enrich_client_floor_info(dict(r)) for r in c.fetchall()]
+            rows = []
+            for r in c.fetchall():
+                item = enrich_client_floor_info(dict(r))
+                item["is_watched"] = (item.get("mac") or "").upper() in watched_macs
+                rows.append(item)
             conn.close()
 
             return {
                 "status": "ok",
                 "total": total,
+                "watched_count": len(watched_macs),
                 "limit": limit,
                 "offset": offset,
                 "clients": rows
             }
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Database error: {e}")
+
+
+class ClientWatchReq(BaseModel):
+    mac: str | None = None
+    query: str | None = None
+    label: str = ""
+    chat_id: str = ""
+    notify_telegram: bool = True
+
+
+@app.get("/api/clients/search")
+def api_clients_search(
+    q: str = Query(..., min_length=2),
+    status: str = "all",
+    limit: int = 20,
+    live: bool = False,
+    include_trail: bool = True,
+):
+    """Pencarian cepat klien Wi-Fi lewat IP, MAC (format fleksibel), atau nama perangkat."""
+    res = search_wifi_clients(q, status=status, limit=limit, live_fallback=True, force_live=live)
+    trail: list[dict] = []
+    if include_trail and res["clients"]:
+        _, trail = get_client_trail_records(res["clients"][0]["mac"], limit=15)
+    return {"status": "ok", **res, "top_trail": trail}
+
+
+@app.get("/api/clients/watch")
+def api_clients_watch_list():
+    watches = db_get_watched_macs()
+    items: list[dict] = []
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(NOC_DB_FILE))
+        conn.row_factory = sqlite3.Row
+        for mac, w in watches.items():
+            row = conn.execute("SELECT * FROM client_presence WHERE mac = ?", (mac,)).fetchone()
+            client = enrich_client_floor_info(dict(row)) if row else None
+            items.append({**w, "client": client})
+        conn.close()
+    return {"status": "ok", "total": len(items), "watches": items}
+
+
+@app.post("/api/clients/watch")
+def api_clients_watch_add(req: ClientWatchReq):
+    target_mac = _format_mac_colon(req.mac or "") if (req.mac or "").strip() else ""
+    if not target_mac and (req.query or "").strip():
+        found = search_wifi_clients(req.query.strip(), status="all", limit=5, live_fallback=True)
+        if not found["clients"]:
+            raise HTTPException(404, f"Klien '{req.query.strip()}' tidak ditemukan di jaringan Wi-Fi.")
+        target_mac = found["clients"][0]["mac"]
+    if not target_mac or len(target_mac.replace(":", "")) != 12:
+        raise HTTPException(400, "Masukkan MAC address yang valid atau IP/query klien yang ditemukan.")
+    saved = db_upsert_client_watch(
+        target_mac,
+        chat_id=req.chat_id,
+        label=req.label,
+        notify_telegram=req.notify_telegram,
+    )
+    return {"status": "ok", "watch": saved}
+
+
+@app.delete("/api/clients/watch/{mac}")
+def api_clients_watch_delete(mac: str):
+    deleted = db_delete_client_watch(mac)
+    return {"status": "ok", "mac": _format_mac_colon(mac), "deleted": deleted}
 
 
 @app.get("/api/clients/locator/stats")
@@ -3671,77 +4312,20 @@ def api_clients_daily_average(
 
 @app.get("/api/clients/locator/{mac}/trail")
 def api_client_trail(mac: str):
-    mac_norm = mac.strip().upper()
-    with _DB_LOCK:
-        try:
-            conn = sqlite3.connect(str(NOC_DB_FILE))
-            conn.row_factory = sqlite3.Row
-            c = conn.cursor()
-
-            c.execute("SELECT * FROM client_presence WHERE mac = ?", (mac_norm,))
-            row = c.fetchone()
-            if not row:
-                conn.close()
-                raise HTTPException(status_code=404, detail=f"Klien dengan MAC '{mac_norm}' belum pernah terdeteksi")
-            
-            client_dict = enrich_client_floor_info(dict(row))
-
-            c.execute("""
-                SELECT * FROM client_roaming_events 
-                WHERE mac = ? 
-                ORDER BY timestamp DESC 
-                LIMIT 100
-            """, (mac_norm,))
-            events = [dict(r) for r in c.fetchall()]
-            conn.close()
-
-            # Enrich each event with floor info if available
-            floors_data = load_floors_data()
-            placements = {p.get("device_id"): p for p in floors_data.get("placements", [])}
-            floors_map = {f.get("id"): f.get("name") for f in floors_data.get("floors", [])}
-
-            enriched_events = []
-            for ev in events:
-                to_ap = ev.get("to_ap_id")
-                from_ap = ev.get("from_ap_id")
-                p_to = placements.get(to_ap)
-                p_from = placements.get(from_ap)
-
-                to_floor = {
-                    "floor_id": p_to.get("floor_id"),
-                    "floor_name": floors_map.get(p_to.get("floor_id")),
-                    "x": p_to.get("x"),
-                    "y": p_to.get("y"),
-                } if p_to else None
-
-                from_floor = {
-                    "floor_id": p_from.get("floor_id"),
-                    "floor_name": floors_map.get(p_from.get("floor_id")),
-                    "x": p_from.get("x"),
-                    "y": p_from.get("y"),
-                } if p_from else None
-
-                delta_signal = None
-                if ev.get("to_signal_dbm") is not None and ev.get("from_signal_dbm") is not None:
-                    delta_signal = ev["to_signal_dbm"] - ev["from_signal_dbm"]
-
-                enriched_events.append({
-                    **ev,
-                    "delta_signal": delta_signal,
-                    "to_floor": to_floor,
-                    "from_floor": from_floor,
-                })
-
-            return {
-                "status": "ok",
-                "client": client_dict,
-                "trail": enriched_events,
-                "total_events": len(enriched_events),
-            }
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Database error: {e}")
+    try:
+        client_dict, enriched_events = get_client_trail_records(mac, limit=100)
+        if not client_dict:
+            raise HTTPException(status_code=404, detail=f"Klien dengan MAC '{_format_mac_colon(mac)}' belum pernah terdeteksi")
+        return {
+            "status": "ok",
+            "client": client_dict,
+            "trail": enriched_events,
+            "total_events": len(enriched_events),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
 
 @app.post("/api/clients/locator/poll-now")
@@ -4462,7 +5046,7 @@ def call_agy_chat(
     model_name: str,
     timeout_sec: int = 75,
 ) -> tuple[str | None, str | None]:
-    """Panggil model Antigravity lewat jalur resmi `agy -p` secara non-interaktif."""
+    """Panggil model Antigravity lewat jalur resmi `agy` via stream-json stdin (tanpa batas 32KB argumen Windows)."""
     agy_bin = _find_agy_cli()
     if not agy_bin:
         return None, "Antigravity CLI (agy) tidak ditemukan di sistem"
@@ -4476,21 +5060,21 @@ def call_agy_chat(
         "tanpa membaca/mengedit file, dan tanpa menjalankan perintah terminal).\n\n"
         f"[SYSTEM]\n{system_prompt}\n\n[USER]\n{user_message}"
     )
-    # Jaga agar argumen CLI aman di bawah batas CreateProcessW Windows (32.767 karakter)
-    if len(combined) > 28000:
-        combined = combined[:27900] + "\n...[terpotong karena batas panjang prompt CLI]"
 
-    cmd = [
+    # Jalur utama: stream-json lewat stdin agar prompt panjang (77+ AP + riwayat chat) tidak pernah terpotong
+    cmd_stream = [
         agy_bin,
         "--model", raw_model,
-        "--output-format", "text",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
         "--disable-slash-commands",
         "--print-timeout", f"{int(timeout_sec)}s",
-        "-p", combined,
     ]
+    ndjson_in = json.dumps({"event": "user", "message": {"role": "user", "content": combined}}, ensure_ascii=False) + "\n"
     try:
         proc = subprocess.run(
-            cmd,
+            cmd_stream,
+            input=ndjson_in,
             cwd=tempfile.gettempdir(),
             capture_output=True,
             text=True,
@@ -4499,10 +5083,68 @@ def call_agy_chat(
             timeout=timeout_sec + 15,
             **_subprocess_no_window_kwargs(),
         )
-        out = (proc.stdout or "").strip()
-        if proc.returncode == 0 and out:
-            return out, None
-        err = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
+        final_text = ""
+        err_text = ""
+        for ln in (proc.stdout or "").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            if obj.get("event") == "result":
+                res_obj = obj.get("result") or {}
+                if res_obj.get("response"):
+                    final_text = str(res_obj["response"]).strip()
+                if res_obj.get("error"):
+                    err_text = str(res_obj["error"]).strip()
+        if proc.returncode == 0 and final_text:
+            return final_text, None
+        # Fallback ke mode -p hanya jika stream-json tidak didukung; pastikan [USER] TIDAK PERNAH terpotong
+        if len(combined) > 26000:
+            header = (
+                "INSTRUKSI EKSEKUSI: Jawab langsung sebagai teks murni (tanpa memanggil tool, "
+                "tanpa membaca/mengedit file, dan tanpa menjalankan perintah terminal).\n\n"
+            )
+            user_tail = f"\n\n[USER]\n{user_message[-8000:]}"
+            sys_budget = max(4000, 25500 - len(header) - len(user_tail))
+            if len(system_prompt) > sys_budget:
+                keep_head = int(sys_budget * 0.55)
+                keep_tail = sys_budget - keep_head
+                sys_trimmed = (
+                    system_prompt[:keep_head]
+                    + "\n...[sebagian daftar AP diringkas]...\n"
+                    + system_prompt[-keep_tail:]
+                )
+            else:
+                sys_trimmed = system_prompt
+            fallback_prompt = f"{header}[SYSTEM]\n{sys_trimmed}{user_tail}"
+        else:
+            fallback_prompt = combined
+
+        cmd_p = [
+            agy_bin,
+            "--model", raw_model,
+            "--output-format", "text",
+            "--disable-slash-commands",
+            "--print-timeout", f"{int(timeout_sec)}s",
+            "-p", fallback_prompt,
+        ]
+        proc2 = subprocess.run(
+            cmd_p,
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec + 15,
+            **_subprocess_no_window_kwargs(),
+        )
+        out2 = (proc2.stdout or "").strip()
+        if proc2.returncode == 0 and out2:
+            return out2, None
+        err = err_text or (proc2.stderr or "").strip() or (proc.stderr or "").strip() or f"exit code {proc.returncode}"
         return None, err[:300]
     except subprocess.TimeoutExpired:
         return None, f"timeout setelah {timeout_sec}s"
@@ -5743,12 +6385,109 @@ def _build_fleet_audit_prompt(audit: dict) -> str:
     return "\n".join(lines)
 
 
+def _extract_client_tokens_from_text(text: str) -> list[str]:
+    """Ekstrak kandidat IP klien (bukan IP manajemen AP) dan MAC address (format apa pun) dari pesan natural language."""
+    msg = (text or "").strip()
+    if not msg:
+        return []
+    ap_hosts = {(d.get("host") or "").strip() for d in load_devices()}
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    # 1. MAC dengan pemisah : atau - (lengkap 6 oktet atau parsial minimal 3 oktet)
+    for m in re.finditer(r"\b(?:[0-9A-Fa-f]{2}[:\-]){2,5}[0-9A-Fa-f]{2}\b", msg):
+        val = m.group(0).strip()
+        k = val.upper()
+        if k not in seen:
+            seen.add(k)
+            tokens.append(val)
+
+    # 2. MAC format Cisco (xxxx.xxxx.xxxx) atau 12-hex polos (aabbccddeeff)
+    for m in re.finditer(r"\b[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\b|\b[0-9A-Fa-f]{12}\b", msg):
+        val = m.group(0).strip()
+        # Hindari 12 digit angka murni (misal timestamp / nomor WA / chat_id)
+        if val.isdigit():
+            continue
+        k = val.upper()
+        if k not in seen:
+            seen.add(k)
+            tokens.append(val)
+
+    # 3. IPv4 penuh atau prefix 3 oktet (misal 192.168.22.78) yang bukan IP manajemen AP
+    for m in re.finditer(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", msg):
+        val = m.group(0).strip()
+        if val in ap_hosts:
+            continue
+        if val not in seen:
+            seen.add(val)
+            tokens.append(val)
+
+    return tokens[:5]
+
+
+def _build_ai_client_context(user_msg: str) -> tuple[str, list[dict]]:
+    """Jika pertanyaan user menyebut IP/MAC klien Wi-Fi, ambil posisi & riwayat roaming live untuk konteks AI."""
+    tokens = _extract_client_tokens_from_text(user_msg)
+    if not tokens:
+        return "", []
+    matched_clients: list[dict] = []
+    seen_macs: set[str] = set()
+    lines = ["=== HASIL PENCARIAN & PELACAKAN KLIEN WI-FI LIVE ==="]
+    for tok in tokens:
+        res = search_wifi_clients(tok, status="all", limit=5, live_fallback=True)
+        clients = res.get("clients") or []
+        if not clients:
+            lines.append(f"- Query '{tok}': tidak ditemukan di database maupun scan live AP saat ini.")
+            continue
+        for c in clients[:3]:
+            mac = c["mac"]
+            if mac in seen_macs:
+                continue
+            seen_macs.add(mac)
+            matched_clients.append(c)
+            st = "ONLINE" if c.get("status") == "online" else f"OFFLINE (terakhir {c.get('last_seen_str')})"
+            fl = f", Lantai: {c['floor_name']}" if c.get("has_floor_map") and c.get("floor_name") else ""
+            watch_s = " | DIPANTAU REAL-TIME" if c.get("is_watched") else ""
+            lines.append(
+                f"- [{st}] {c.get('device_name') or mac} | MAC: {mac} | IP: {c.get('ip') or '-'} | "
+                f"AP: {c.get('ap_name')}{fl} | SSID: {c.get('ssid') or '-'} ({c.get('band') or '-'}) | "
+                f"RSSI: {c.get('signal_dbm')} dBm | Uptime: {c.get('uptime') or '-'} | Roam: {c.get('roam_count') or 0}x{watch_s}"
+            )
+            _, trail = get_client_trail_records(mac, limit=6)
+            if trail:
+                hops = []
+                for ev in trail[:6]:
+                    if ev.get("event_type") == "ROAMED":
+                        hops.append(f"{ev.get('time_str')} {ev.get('from_ap_name')}->{ev.get('to_ap_name')} ({ev.get('to_signal_dbm')}dBm)")
+                    else:
+                        hops.append(f"{ev.get('time_str')} {ev.get('event_type')} @{ev.get('to_ap_name')} ({ev.get('to_signal_dbm')}dBm)")
+                lines.append("  Riwayat roaming terbaru: " + " ; ".join(hops))
+    return "\n".join(lines), matched_clients
+
+
 def _local_fleet_audit_reply(audit: dict, user_msg: str) -> str:
     """Fallback deterministik berbasis hasil scan nyata jika model LLM sedang tidak tersedia."""
     s = audit["summary"]
     devices = audit.get("devices") or []
     baselines = audit.get("ssid_baselines") or []
     msg = (user_msg or "").lower()
+
+    # Cek apakah user mencari klien Wi-Fi berdasarkan IP atau MAC
+    client_ctx, found_clients = _build_ai_client_context(user_msg)
+    if found_clients:
+        out = ["**Hasil Pelacakan Klien Wi-Fi:**"]
+        for c in found_clients[:5]:
+            st = "ONLINE" if c.get("status") == "online" else f"OFFLINE ({c.get('last_seen_ago')})"
+            fl = f" · {c['floor_name']}" if c.get("has_floor_map") and c.get("floor_name") else ""
+            out.append(
+                f"\n- **{c.get('device_name') or c['mac']}** ({st})\n"
+                f"  - MAC: `{c['mac']}` | IP: `{c.get('ip') or '-'}`\n"
+                f"  - AP: **{c.get('ap_name')}**{fl}\n"
+                f"  - SSID: **{c.get('ssid') or '-'}** ({c.get('band') or '-'}) | Sinyal: **{c.get('signal_dbm')} dBm** | Roaming: {c.get('roam_count') or 0}x"
+            )
+        return "\n".join(out)
+    elif client_ctx:
+        return f"Klien dengan IP/MAC tersebut belum ditemukan terhubung pada Wi-Fi saat ini.\n\n{client_ctx}"
 
     # Cek apakah user menyebut nama / IP AP spesifik
     matched_aps = [
@@ -6849,6 +7588,9 @@ def api_ai_fleet_chat(req: FleetAiChatReq):
         raise HTTPException(400, "Belum ada data scan AP. Jalankan Scan Semua AP terlebih dahulu.")
 
     system_prompt = _build_fleet_audit_prompt(audit)
+    client_ctx, _ = _build_ai_client_context(user_msg)
+    if client_ctx:
+        system_prompt = f"{system_prompt}\n\n{client_ctx}\nGunakan data pelacakan klien Wi-Fi live di atas untuk menjawab pertanyaan user secara akurat (sebutkan status online/offline, AP terhubung, lantai jika ada, IP, MAC, SSID, band, sinyal dBm, dan riwayat roaming)."
     raw_reply, engine, used_model = call_omniroute_chat(
         system_prompt,
         user_msg,
@@ -8170,6 +8912,8 @@ DEFAULT_TELEGRAM_CONFIG = {
     "enabled": False,
     "bot_token": "",
     "chat_id": "",
+    "bot_control_enabled": True,
+    "allowed_chat_ids": [],
     "notify_on_down": True,
     "notify_on_recovery": True,
     "notify_on_high_cpu": True,
@@ -8278,6 +9022,8 @@ class TelegramConfigReq(BaseModel):
     enabled: bool = False
     bot_token: str | None = None
     chat_id: str | None = None
+    bot_control_enabled: bool = True
+    allowed_chat_ids: list[str] = Field(default_factory=list)
     notify_on_down: bool = True
     notify_on_recovery: bool = True
     notify_on_high_cpu: bool = True
@@ -8301,7 +9047,10 @@ def api_get_telegram_config():
             **safe_cfg,
             "bot_token": "",
             "bot_token_masked": masked_token,
-            "has_token": bool(raw_token)
+            "has_token": bool(raw_token),
+            "bot_poller_running": bool(_TG_POLLER_STATE.get("running")),
+            "bot_username": _TG_POLLER_STATE.get("bot_username") or "",
+            "bot_last_error": _TG_POLLER_STATE.get("last_error") or "",
         }
     }
 
@@ -8313,11 +9062,19 @@ def api_save_telegram_config(req: TelegramConfigReq):
     # pertahankan token lama yang tersimpan di server.
     if not token.strip() or "..." in token or set(token.strip()) <= {"*"}:
         token = current.get("bot_token", "")
-        
+
+    clean_allowed = []
+    for cid in (req.allowed_chat_ids or []):
+        s = str(cid or "").strip()
+        if s and s not in clean_allowed:
+            clean_allowed.append(s)
+
     updated = {
         "enabled": req.enabled,
         "bot_token": token.strip(),
         "chat_id": (req.chat_id or "").strip(),
+        "bot_control_enabled": bool(req.bot_control_enabled),
+        "allowed_chat_ids": clean_allowed,
         "notify_on_down": req.notify_on_down,
         "notify_on_recovery": req.notify_on_recovery,
         "notify_on_high_cpu": req.notify_on_high_cpu,
@@ -8329,7 +9086,7 @@ def api_save_telegram_config(req: TelegramConfigReq):
         "down_cooldown_sec": max(60, min(3600, req.down_cooldown_sec)),
     }
     save_telegram_config(updated)
-    return {"status": "ok", "message": "Konfigurasi bot Telegram RSAM NOC berhasil disimpan!"}
+    return {"status": "ok", "message": "Konfigurasi bot Telegram berhasil disimpan!"}
 
 class TelegramTestReq(BaseModel):
     bot_token: str | None = None
@@ -8405,6 +9162,25 @@ def api_telegram_discover_chat_id(req: TelegramDiscoverReq):
         return {"status": "error", "found": False, "candidates": [],
                 "message": "Bot Token belum diisi / tidak valid."}
 
+    # Jika poller 2-arah aktif memakai token yang sama, pakai daftar chat yang sudah direkam poller
+    # agar tidak memicu HTTP 409 Conflict pada Telegram getUpdates.
+    saved_tok = (cfg.get("bot_token") or "").strip()
+    if _TG_POLLER_STATE.get("running") and token == saved_tok:
+        cached = list(_TG_SEEN_CHATS.values())
+        if cached:
+            return {
+                "status": "ok",
+                "found": True,
+                "candidates": cached,
+                "message": f"Ditemukan {len(cached)} chat dari bot aktif. Pilih salah satu untuk dipakai.",
+            }
+        return {
+            "status": "ok",
+            "found": False,
+            "candidates": [],
+            "message": "Bot aktif menyimak pesan. Kirim /start ke bot Telegram Anda lalu klik tombol ini lagi.",
+        }
+
     try:
         with urllib.request.urlopen(
             f"https://api.telegram.org/bot{token}/getUpdates?limit=100", timeout=10
@@ -8468,6 +9244,1413 @@ def api_telegram_discover_chat_id(req: TelegramDiscoverReq):
 def api_clear_telegram_history():
     db_clear_alerts()
     return {"status": "ok", "message": "Riwayat alert Telegram berhasil dibersihkan dari database."}
+
+
+# ==============================================================================
+# TELEGRAM 2-WAY INTERACTIVE BOT CONTROLLER & AI AGENT BRIDGE
+# ==============================================================================
+_TG_POLLER_STATE: dict = {
+    "running": False,
+    "bot_username": "",
+    "last_error": "",
+    "last_update_ts": 0.0,
+}
+_TG_SEEN_CHATS: dict[str, dict] = {}
+_TG_CHAT_SESSIONS: dict[str, str] = {}   # chat_id -> active ai_chat_sessions.session_id
+_TG_PENDING_PWDS: dict[str, str] = {}    # proposal_id -> password entered in Telegram (in-memory only)
+_TG_AWAITING_PWD: dict[str, str] = {}    # chat_id -> proposal_id awaiting password reply
+_TG_STATE_LOCK = threading.Lock()
+
+
+def _tg_escape(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _tg_md_to_html(text: str) -> str:
+    """Konversi markdown ringan dari balasan AI ke HTML Telegram yang aman."""
+    if not text:
+        return ""
+    blocks = re.split(r"(```[\s\S]*?```)", text)
+    out_parts: list[str] = []
+    for blk in blocks:
+        if blk.startswith("```") and blk.endswith("```"):
+            inner = blk[3:-3]
+            inner = re.sub(r"^[a-zA-Z0-9_-]+\n", "", inner)
+            out_parts.append(f"<pre>{_tg_escape(inner.strip())}</pre>")
+            continue
+        esc = _tg_escape(blk)
+        # Heading ### / ## -> bold
+        esc = re.sub(r"(?m)^#{1,3}\s+(.+)$", r"<b>\1</b>", esc)
+        # Bold **...**
+        esc = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", esc)
+        # Inline code `...`
+        esc = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", esc)
+        out_parts.append(esc)
+    return "".join(out_parts)
+
+
+def _tg_split_chunks(text: str, limit: int = 3800) -> list[str]:
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    buf = ""
+    for line in text.splitlines(keepends=True):
+        if len(buf) + len(line) > limit:
+            if buf:
+                chunks.append(buf)
+                buf = ""
+            while len(line) > limit:
+                chunks.append(line[:limit])
+                line = line[limit:]
+        buf += line
+    if buf:
+        chunks.append(buf)
+    return chunks or [text[:limit]]
+
+
+def _tg_api(token: str, method: str, payload: dict | None = None, timeout: int = 15) -> dict:
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"} if data is not None else {},
+        method="POST" if data is not None else "GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _tg_send(
+    token: str,
+    chat_id: str,
+    text: str,
+    reply_markup: dict | None = None,
+    parse_mode: str | None = "HTML",
+) -> dict | None:
+    chunks = _tg_split_chunks(text, limit=3800)
+    last_resp = None
+    for idx, chunk in enumerate(chunks):
+        payload: dict = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "disable_web_page_preview": True,
+        }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        if reply_markup and idx == len(chunks) - 1:
+            payload["reply_markup"] = reply_markup
+        try:
+            last_resp = _tg_api(token, "sendMessage", payload, timeout=15)
+        except Exception:
+            # Fallback plain text jika Telegram menolak tag HTML
+            payload.pop("parse_mode", None)
+            payload["text"] = re.sub(r"<[^>]+>", "", chunk)
+            try:
+                last_resp = _tg_api(token, "sendMessage", payload, timeout=15)
+            except Exception as e2:
+                print(f"[TG-BOT] sendMessage failed: {e2}")
+    return last_resp
+
+
+def _tg_edit(
+    token: str,
+    chat_id: str,
+    message_id: int,
+    text: str,
+    reply_markup: dict | None = None,
+):
+    payload: dict = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text[:4000],
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    try:
+        _tg_api(token, "editMessageText", payload, timeout=10)
+    except Exception:
+        try:
+            payload.pop("parse_mode", None)
+            payload["text"] = re.sub(r"<[^>]+>", "", text[:4000])
+            _tg_api(token, "editMessageText", payload, timeout=10)
+        except Exception:
+            pass
+
+
+def _tg_answer_cb(token: str, cb_id: str, text: str = "", show_alert: bool = False):
+    try:
+        _tg_api(
+            token,
+            "answerCallbackQuery",
+            {"callback_query_id": cb_id, "text": text[:190], "show_alert": show_alert},
+            timeout=8,
+        )
+    except Exception:
+        pass
+
+
+def _tg_typing(token: str, chat_id: str):
+    try:
+        _tg_api(token, "sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=6)
+    except Exception:
+        pass
+
+
+def _tg_delete_msg(token: str, chat_id: str, message_id: int):
+    try:
+        _tg_api(token, "deleteMessage", {"chat_id": chat_id, "message_id": message_id}, timeout=6)
+    except Exception:
+        pass
+
+
+def _tg_is_authorized(chat_id: str, cfg: dict) -> bool:
+    cid = str(chat_id or "").strip()
+    if not cid:
+        return False
+    allowed: set[str] = set()
+    primary = str(cfg.get("chat_id") or "").strip()
+    if primary:
+        allowed.add(primary)
+    for extra in (cfg.get("allowed_chat_ids") or []):
+        s = str(extra or "").strip()
+        if s:
+            allowed.add(s)
+    return cid in allowed
+
+
+def _tg_record_seen_chat(chat: dict):
+    cid = chat.get("id")
+    if cid is None:
+        return
+    ctype = chat.get("type", "private")
+    if ctype == "private":
+        label = " ".join(filter(None, [chat.get("first_name"), chat.get("last_name")])) or (
+            chat.get("username") or "Akun Pribadi"
+        )
+    else:
+        label = chat.get("title") or chat.get("username") or "Grup"
+    _TG_SEEN_CHATS[str(cid)] = {
+        "chat_id": str(cid),
+        "type": ctype,
+        "label": label,
+        "username": chat.get("username"),
+    }
+
+
+def _tg_get_session_id(chat_id: str) -> str:
+    with _TG_STATE_LOCK:
+        sid = _TG_CHAT_SESSIONS.get(chat_id)
+    if sid:
+        return sid
+    # Cari sesi Telegram terakhir yang tersimpan di SQLite agar konteks tidak hilang setelah restart
+    sessions = db_list_ai_sessions(limit=30)
+    prefix = f"[TG {chat_id}]"
+    for s in sessions:
+        if (s.get("title") or "").startswith(prefix):
+            with _TG_STATE_LOCK:
+                _TG_CHAT_SESSIONS[chat_id] = s["session_id"]
+            return s["session_id"]
+    created = db_create_ai_session(title=f"{prefix} Chat Bot Telegram")
+    with _TG_STATE_LOCK:
+        _TG_CHAT_SESSIONS[chat_id] = created["session_id"]
+    return created["session_id"]
+
+
+def _tg_format_proposal_card(prop: dict, has_pwd_ready: bool = False) -> tuple[str, dict]:
+    pid = prop["proposal_id"]
+    risk_emoji = "🔴" if prop["risk"] == "high" else ("🟡" if prop["risk"] == "medium" else "🟢")
+    devs = prop.get("devices") or []
+    dev_names = ", ".join(d["name"] for d in devs[:8])
+    if len(devs) > 8:
+        dev_names += f" (+{len(devs) - 8} lainnya)"
+
+    p = prop.get("params") or {}
+    param_lines = []
+    if p.get("target_ssid"):
+        param_lines.append(f"• SSID: <code>{_tg_escape(p['target_ssid'])}</code>")
+    if p.get("new_ssid"):
+        param_lines.append(f"• SSID Baru: <code>{_tg_escape(p['new_ssid'])}</code>")
+    if p.get("copy_password_from_ssid"):
+        param_lines.append(f"• Sandi: salin standar dari <code>{_tg_escape(p['copy_password_from_ssid'])}</code>")
+    elif prop["action"] == "sync_password_from_majority":
+        param_lines.append("• Sandi: salin otomatis dari AP mayoritas (aman di server)")
+    elif has_pwd_ready:
+        param_lines.append("• Sandi: ✅ sudah disiapkan (tersimpan aman di server)")
+    if p.get("security_mode"):
+        param_lines.append(f"• Keamanan: <code>{_tg_escape(p['security_mode'])}</code>")
+    if p.get("bands"):
+        param_lines.append(f"• Band: <code>{_tg_escape(', '.join(p['bands']))}</code>")
+    if p.get("vlan_mode") == "use-tag" and p.get("vlan_id"):
+        param_lines.append(f"• VLAN: <code>{p['vlan_id']}</code>")
+    if p.get("interface_names"):
+        param_lines.append(f"• Radio: <code>{_tg_escape(', '.join(p['interface_names']))}</code>")
+    if p.get("disable_services"):
+        param_lines.append(f"• Matikan service: <code>{_tg_escape(', '.join(p['disable_services']))}</code>")
+
+    lines = [
+        f"🛡 <b>KARTU PERSETUJUAN PUSH</b> {risk_emoji}",
+        f"<b>{_tg_escape(prop['title'])}</b>",
+        f"<i>{_tg_escape(prop['summary'])}</i>",
+        "",
+        f"<b>Aksi:</b> <code>{_tg_escape(prop['action_label'])}</code>",
+        f"<b>Target ({len(devs)} AP):</b> {_tg_escape(dev_names)}",
+    ]
+    if param_lines:
+        lines.append("\n".join(param_lines))
+
+    needs_pwd = bool(prop.get("requires_password_input")) and not has_pwd_ready
+    if needs_pwd:
+        lines.append("\n🔑 <i>Aksi ini membutuhkan password WPA2-PSK baru sebelum bisa di-push.</i>")
+        kb = {
+            "inline_keyboard": [
+                [{"text": "🔑 Isi Password Baru", "callback_data": f"ai_pwd:{pid}"}],
+                [{"text": "❌ Tolak", "callback_data": f"ai_rej:{pid}"}],
+            ]
+        }
+    else:
+        lines.append("\n<i>Belum ada perubahan yang dikirim ke router sebelum Anda klik Setujui.</i>")
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🔍 Simulasi (Dry-Run)", "callback_data": f"ai_dry:{pid}"},
+                    {"text": f"✅ Setujui & Push ({len(devs)} AP)", "callback_data": f"ai_ask:{pid}"},
+                ],
+                [{"text": "❌ Tolak", "callback_data": f"ai_rej:{pid}"}],
+            ]
+        }
+    return "\n".join(lines), kb
+
+
+def _tg_filter_devices(filter_str: str | None) -> list[dict]:
+    all_devs = load_devices()
+    if not filter_str or filter_str.strip().lower() in ("all", "semua", "*"):
+        return all_devs
+    tokens = [t.strip().lower() for t in filter_str.split(",") if t.strip()]
+    matched = []
+    for d in all_devs:
+        hay = f"{d.get('id','')} {d.get('name','')} {d.get('host','')} {d.get('group','')}".lower()
+        if any(tok in hay for tok in tokens):
+            matched.append(d)
+    return matched
+
+
+def _tg_register_direct_proposal(
+    chat_id: str,
+    action: str,
+    title: str,
+    summary: str,
+    targets: list[dict],
+    params: dict,
+    password: str | None = None,
+) -> dict | None:
+    with _FLEET_AUDIT_LOCK:
+        audit = _FLEET_AUDIT_CACHE or {"devices": [], "ssid_baselines": []}
+    raw = {
+        "action": action,
+        "title": title,
+        "summary": summary,
+        "device_ids": [d["id"] for d in targets],
+        "params": params,
+    }
+    prop = _normalize_proposal_item(raw, audit)
+    if not prop:
+        return None
+    sid = _tg_get_session_id(chat_id)
+    with _AI_PROPOSALS_LOCK:
+        _prune_old_proposals()
+        _AI_PROPOSALS_STORE[prop["proposal_id"]] = prop
+    db_save_ai_proposal(prop, session_id=sid)
+    if password:
+        with _TG_STATE_LOCK:
+            _TG_PENDING_PWDS[prop["proposal_id"]] = password
+    return prop
+
+
+def _tg_sig_badge(dbm) -> str:
+    if dbm is None:
+        return "⚪ -"
+    try:
+        v = int(dbm)
+    except (TypeError, ValueError):
+        return f"⚪ {dbm}"
+    if v >= -65:
+        return f"🟢 {v} dBm (Bagus)"
+    if v >= -75:
+        return f"🟡 {v} dBm (Sedang)"
+    return f"🔴 {v} dBm (Lemah)"
+
+
+def _tg_format_client_card(
+    client: dict,
+    trail: list[dict] | None = None,
+    show_hops: int = 4,
+    note_banner: str = "",
+) -> tuple[str, dict]:
+    mac = client["mac"]
+    mac_hex = mac.replace(":", "")
+    is_online = client.get("status") == "online"
+    st_badge = "🟢 <b>ONLINE</b>" if is_online else f"🔴 <b>OFFLINE</b> ({_tg_escape(client.get('last_seen_ago') or '-')})"
+    is_watched = bool(client.get("is_watched"))
+    watch_badge = " · 🔔 <b>DIPANTAU</b>" if is_watched else ""
+    fl = f"\n🗺 Lantai: <b>{_tg_escape(client['floor_name'])}</b>" if client.get("has_floor_map") and client.get("floor_name") else ""
+    hist_ip_note = (
+        f"\n<i>(Cocok riwayat IP lama: <code>{_tg_escape(client['matched_historical_ip'])}</code>)</i>"
+        if client.get("matched_historical_ip")
+        else ""
+    )
+
+    lines = []
+    if note_banner:
+        lines.append(note_banner)
+        lines.append("")
+    lines.extend([
+        f"📱 <b>{_tg_escape(client.get('device_name') or mac)}</b>",
+        f"Status: {st_badge}{watch_badge}",
+        f"MAC: <code>{mac}</code>",
+        f"IP: <code>{_tg_escape(client.get('ip') or '-')}</code>{hist_ip_note}",
+        f"📡 AP: <b>{_tg_escape(client.get('ap_name') or '-')}</b> (<code>{_tg_escape(client.get('ap_host') or '-')}</code>){fl}",
+        f"📶 SSID: <b>{_tg_escape(client.get('ssid') or '-')}</b> · {_tg_escape(client.get('band') or '-')} (<code>{_tg_escape(client.get('interface') or '-')}</code>)",
+        f"📊 Sinyal: {_tg_sig_badge(client.get('signal_dbm'))}",
+        f"⚡ Rate: Tx {_tg_escape(client.get('tx_rate') or '-')} · Rx {_tg_escape(client.get('rx_rate') or '-')}",
+        f"⏱ Uptime: {_tg_escape(client.get('uptime') or '-')} · Roaming: <b>{client.get('roam_count') or 0}×</b>",
+        f"🕒 Terakhir terlihat: {_tg_escape(client.get('last_seen_str') or '-')}",
+    ])
+
+    if trail:
+        lines.append(f"\n👣 <b>Riwayat Perpindahan Terbaru ({min(show_hops, len(trail))} dari {len(trail)}):</b>")
+        for ev in trail[:show_hops]:
+            t_short = str(ev.get("time_str") or "")[5:16]  # MM-DD HH:MM
+            if ev.get("event_type") == "ROAMED":
+                lines.append(
+                    f"• <code>{t_short}</code> {_tg_escape(ev.get('from_ap_name') or '?')} → "
+                    f"<b>{_tg_escape(ev.get('to_ap_name') or '?')}</b> ({ev.get('to_signal_dbm')} dBm)"
+                )
+            else:
+                lines.append(
+                    f"• <code>{t_short}</code> Konek ke <b>{_tg_escape(ev.get('to_ap_name') or '?')}</b> ({ev.get('to_signal_dbm')} dBm)"
+                )
+
+    watch_btn = (
+        {"text": "🔕 Stop Pantau", "callback_data": f"cl_unwatch:{mac_hex}"}
+        if is_watched
+        else {"text": "🔔 Pantau Real-Time", "callback_data": f"cl_watch:{mac_hex}"}
+    )
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": "🔄 Segarkan", "callback_data": f"cl_ref:{mac_hex}"},
+                {"text": "📡 Scan Live AP", "callback_data": f"cl_live:{mac_hex}"},
+            ],
+            [
+                {"text": "👣 Riwayat Roaming", "callback_data": f"cl_trail:{mac_hex}"},
+                watch_btn,
+            ],
+        ]
+    }
+    return "\n".join(lines), kb
+
+
+def _tg_format_client_list(query: str, clients: list[dict]) -> tuple[str, dict]:
+    lines = [f"🔍 <b>Hasil Pencarian Klien</b> (<code>{_tg_escape(query)}</code>) — {len(clients)} cocok:\n"]
+    buttons: list[list[dict]] = []
+    for idx, c in enumerate(clients[:10], 1):
+        dot = "🟢" if c.get("status") == "online" else "⚪"
+        w_tag = " 🔔" if c.get("is_watched") else ""
+        sig = f"{c['signal_dbm']}dBm" if c.get("signal_dbm") is not None else "-"
+        lines.append(
+            f"{idx}. {dot} <b>{_tg_escape(c.get('device_name') or c['mac'])}</b>{w_tag}\n"
+            f"   IP: <code>{_tg_escape(c.get('ip') or '-')}</code> · MAC: <code>{c['mac']}</code>\n"
+            f"   AP: {_tg_escape(c.get('ap_name') or '-')} · {_tg_escape(c.get('ssid') or '-')} ({sig})"
+        )
+        if idx <= 6:
+            mac_hex = c["mac"].replace(":", "")
+            short_lbl = (c.get("ip") or c["mac"][-8:])
+            buttons.append([
+                {"text": f"📍 #{idx} Detail ({short_lbl})", "callback_data": f"cl_show:{mac_hex}"},
+                {
+                    "text": "🔕 Stop" if c.get("is_watched") else "🔔 Track",
+                    "callback_data": f"{'cl_unwatch' if c.get('is_watched') else 'cl_watch'}:{mac_hex}",
+                },
+            ])
+    return "\n".join(lines), {"inline_keyboard": buttons}
+
+
+def _tg_format_client_trail(client: dict, trail: list[dict]) -> tuple[str, dict]:
+    mac = client["mac"]
+    mac_hex = mac.replace(":", "")
+    lines = [
+        f"👣 <b>Riwayat Roaming Klien</b>",
+        f"Perangkat: <b>{_tg_escape(client.get('device_name') or mac)}</b>",
+        f"MAC: <code>{mac}</code> · IP: <code>{_tg_escape(client.get('ip') or '-')}</code>",
+        f"Total Roam: <b>{client.get('roam_count') or 0}×</b> · Menampilkan {min(15, len(trail))} jejak terbaru:\n",
+    ]
+    if not trail:
+        lines.append("<i>Belum ada riwayat perpindahan AP tercatat.</i>")
+    else:
+        for ev in trail[:15]:
+            t_s = str(ev.get("time_str") or "")[5:16]
+            to_ap = _tg_escape(ev.get("to_ap_name") or "-")
+            to_sig = ev.get("to_signal_dbm")
+            sig_s = f"{to_sig} dBm" if to_sig is not None else "-"
+            ssid_s = _tg_escape(ev.get("to_ssid") or "-")
+            ip_s = _tg_escape(ev.get("to_ip") or "")
+            ip_part = f" · IP <code>{ip_s}</code>" if ip_s else ""
+            if ev.get("event_type") == "ROAMED":
+                fr_ap = _tg_escape(ev.get("from_ap_name") or "-")
+                delta = ev.get("delta_signal")
+                d_s = f" ({'+' if delta > 0 else ''}{delta}dB)" if delta is not None else ""
+                lines.append(f"• <code>{t_s}</code> {fr_ap} → <b>{to_ap}</b> ({sig_s}{d_s}) · {ssid_s}{ip_part}")
+            else:
+                lines.append(f"• <code>{t_s}</code> Konek awal @ <b>{to_ap}</b> ({sig_s}) · {ssid_s}{ip_part}")
+
+    is_watched = bool(client.get("is_watched"))
+    kb = {
+        "inline_keyboard": [[
+            {"text": "📍 Posisi Sekarang", "callback_data": f"cl_ref:{mac_hex}"},
+            {
+                "text": "🔕 Stop Pantau" if is_watched else "🔔 Pantau Real-Time",
+                "callback_data": f"{'cl_unwatch' if is_watched else 'cl_watch'}:{mac_hex}",
+            },
+        ]]
+    }
+    return "\n".join(lines), kb
+
+
+def _tg_send_client_lookup(token: str, chat_id: str, query: str, auto_track: bool = False):
+    _tg_typing(token, chat_id)
+    res = search_wifi_clients(query, status="all", limit=10, live_fallback=True)
+    clients = res.get("clients") or []
+    if not clients:
+        _tg_send(
+            token,
+            chat_id,
+            f"❌ Klien Wi-Fi dengan kata kunci <code>{_tg_escape(query)}</code> tidak ditemukan (sudah dicek di database &amp; scan live AP).\n\n"
+            "💡 <i>Pastikan format IP benar (contoh: <code>192.168.22.78</code>) atau MAC (contoh: <code>C0:74:AD:24:16:42</code>, <code>c0-74-ad-24-16-42</code>, atau <code>c074ad241642</code>).</i>",
+        )
+        return
+
+    # Jika cuma 1 hasil, atau hasil pertama exact IP/MAC, atau mode /track -> tampilkan kartu detail langsung
+    first = clients[0]
+    q_clean = query.strip()
+    mac_hex = _extract_mac_hex(q_clean)
+    is_exact = (
+        len(clients) == 1
+        or (first.get("ip") or "") == q_clean
+        or (len(mac_hex) == 12 and first["mac"].replace(":", "") == mac_hex)
+    )
+    if auto_track or is_exact:
+        note = ""
+        if auto_track:
+            db_upsert_client_watch(first["mac"], chat_id=chat_id, notify_telegram=True)
+            first["is_watched"] = True
+            note = (
+                "🔔 <b>Pemantauan Real-Time AKTIF!</b>\n"
+                "Bot akan otomatis mengirim notifikasi ke chat ini setiap kali perangkat ini <b>pindah AP (roaming)</b>, <b>putus (offline)</b>, <b>konek lagi</b>, atau <b>sinyal lemah (&lt; -78 dBm)</b>."
+            )
+        elif res.get("did_live_poll"):
+            note = "📡 <i>Data baru saja disegarkan langsung dari seluruh AP.</i>"
+        _, trail = get_client_trail_records(first["mac"], limit=15)
+        card_txt, kb = _tg_format_client_card(first, trail=trail, show_hops=8 if auto_track else 4, note_banner=note)
+        if len(clients) > 1 and not auto_track:
+            others = ", ".join(f"{c.get('device_name') or c['mac']} ({c['mac'][-8:]})" for c in clients[1:4])
+            card_txt += f"\n\n<i>ℹ️ {len(clients) - 1} riwayat perangkat lain juga cocok: {_tg_escape(others)}</i>"
+        _tg_send(token, chat_id, card_txt, reply_markup=kb)
+    else:
+        list_txt, kb = _tg_format_client_list(query, clients)
+        _tg_send(token, chat_id, list_txt, reply_markup=kb)
+
+
+def _tg_detect_direct_client_intent(text: str) -> tuple[str | None, bool]:
+    """Deteksi jika user mengetik langsung IP/MAC klien atau 'cari/track <ip/mac>' tanpa garis miring di Telegram."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 120:
+        return None, False
+    # 1. Pesan cuma berisi IP klien atau MAC address murni -> langsung tampilkan kartu!
+    ap_hosts = {(d.get("host") or "").strip() for d in load_devices()}
+    if _is_ipv4_like(raw) and raw not in ap_hosts:
+        return raw, False
+    if _extract_mac_hex(raw) and len(_extract_mac_hex(raw)) >= 6 and " " not in raw:
+        return raw, False
+    # 2. Pola pendek seperti "cari 192.168.22.78", "track c0:74:ad:...", "lacak mac c0-74-ad..."
+    m = re.match(
+        r"^(cari|find|lacak|cek|posisi|track|pantau)\s+(?:client|klien|wifi|wi-fi|ip|mac|hp|laptop|device|perangkat)?\s*(?:ip|mac)?\s*[:=]?\s*([0-9A-Fa-f:\-\.]{4,32})$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        verb = m.group(1).lower()
+        target = m.group(2).strip()
+        if target in ap_hosts:
+            return None, False
+        if _is_ipv4_like(target) or _extract_mac_hex(target):
+            return target, verb in ("track", "pantau")
+    return None, False
+
+
+def _tg_handle_command(token: str, chat_id: str, message_id: int, text: str):
+    parts = text.strip().split(None, 1)
+    cmd = parts[0].split("@")[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in ("/start", "/help"):
+        help_txt = (
+            "🤖 <b>Bot Kontrol, Pelacak Klien &amp; AI Wi-Fi RSAM</b>\n"
+            "Anda bisa mencari &amp; melacak klien Wi-Fi, scan semua AP, chat AI, dan <b>config AP langsung dari Telegram</b> (pakai tombol persetujuan).\n\n"
+            "<b>🔍 Cari &amp; Lacak Klien Wi-Fi (IP / MAC):</b>\n"
+            "• /cari <code>ip/mac/nama</code> — Cari klien aktif/riwayat (format MAC bebas: <code>:</code>, <code>-</code>, tanpa pemisah)\n"
+            "• /track <code>ip/mac</code> — Tampilkan posisi + riwayat roaming &amp; aktifkan <b>alert real-time</b> saat pindah AP / putus\n"
+            "• /tracked — Lihat daftar klien yang sedang dipantau\n"
+            "• /untrack <code>ip/mac/all</code> — Hentikan pemantauan klien\n"
+            "<i>💡 Tips: Anda juga bisa langsung kirim IP (misal <code>192.168.22.78</code>) atau MAC langsung ke chat ini tanpa slash!</i>\n\n"
+            "<b>📡 Monitoring &amp; Audit AP:</b>\n"
+            "• /status — Ringkasan AP online/offline &amp; klien\n"
+            "• /scan — Audit semua AP (SSID, password, VLAN, radio)\n"
+            "• /ssids — Daftar semua SSID &amp; status password\n"
+            "• /ap <code>nama/ip</code> — Detail lengkap 1 AP\n"
+            "• /memori · /ingat <code>aturan</code> · /reset\n\n"
+            "<b>⚙️ Config AP Cepat (pakai tombol persetujuan):</b>\n"
+            "• /setpass <code>SSID | password_baru | [filter_ap]</code>\n"
+            "• /rename <code>SSID_Lama | SSID_Baru | [password_baru] | [filter_ap]</code>\n"
+            "• /addssid <code>SSID_Baru | open/password | [VLAN] | [filter_ap]</code>\n"
+            "• /delssid <code>SSID | [filter_ap]</code>\n"
+            "• /reboot <code>nama/ip_ap</code>"
+        )
+        _tg_send(token, chat_id, help_txt)
+        return
+
+    if cmd in ("/cari", "/find", "/client", "/lacak"):
+        if not arg:
+            _tg_send(
+                token,
+                chat_id,
+                "🔍 <b>Cari Klien Wi-Fi via IP, MAC, atau Nama</b>\n"
+                "Contoh:\n"
+                "• <code>/cari 192.168.22.78</code>\n"
+                "• <code>/cari C0:74:AD:24:16:42</code>\n"
+                "• <code>/cari c0-74-ad-24-16-42</code>\n"
+                "• <code>/cari c074ad241642</code>\n"
+                "• <code>/cari LAPTOP</code>",
+            )
+            return
+        _tg_send_client_lookup(token, chat_id, arg, auto_track=False)
+        return
+
+    if cmd == "/track":
+        if not arg:
+            _tg_send(
+                token,
+                chat_id,
+                "🔔 <b>Track Real-Time Klien Wi-Fi</b>\n"
+                "Menampilkan lokasi + riwayat roaming &amp; otomatis mengirim alert Telegram jika klien pindah AP / putus / sinyal lemah.\n\n"
+                "Contoh:\n"
+                "• <code>/track 192.168.22.78</code>\n"
+                "• <code>/track C0:74:AD:24:16:42</code>\n"
+                "• <code>/track c0-74-ad-24-16-42</code>",
+            )
+            return
+        _tg_send_client_lookup(token, chat_id, arg, auto_track=True)
+        return
+
+    if cmd in ("/tracked", "/pantau"):
+        watches = db_get_watched_macs()
+        if not watches:
+            _tg_send(
+                token,
+                chat_id,
+                "🔕 Belum ada klien Wi-Fi yang sedang dipantau.\n"
+                "Ketik <code>/track 192.168.x.x</code> atau <code>/track AA:BB:CC:DD:EE:FF</code> untuk mulai memantau.",
+            )
+            return
+        lines = [f"🔔 <b>Daftar Klien Sedang Dipantau ({len(watches)})</b>\n"]
+        kb_rows: list[list[dict]] = []
+        with _DB_LOCK:
+            conn = sqlite3.connect(str(NOC_DB_FILE))
+            conn.row_factory = sqlite3.Row
+            for idx, (mac, w) in enumerate(list(watches.items())[:15], 1):
+                row = conn.execute("SELECT * FROM client_presence WHERE mac = ?", (mac,)).fetchone()
+                c = dict(row) if row else {}
+                dot = "🟢" if c.get("status") == "online" else "🔴"
+                lbl = _tg_escape(w.get("label") or c.get("device_name") or mac)
+                ip_s = _tg_escape(c.get("ip") or "-")
+                ap_s = _tg_escape(c.get("ap_name") or w.get("last_ap_name") or "-")
+                sig_s = f"{c['signal_dbm']} dBm" if c.get("signal_dbm") is not None else "-"
+                lines.append(
+                    f"{idx}. {dot} <b>{lbl}</b>\n"
+                    f"   MAC: <code>{mac}</code> · IP: <code>{ip_s}</code>\n"
+                    f"   AP: <b>{ap_s}</b> ({sig_s})"
+                )
+                if idx <= 6:
+                    mac_hex = mac.replace(":", "")
+                    short_id = c.get("ip") or mac[-8:]
+                    kb_rows.append([
+                        {"text": f"📍 Cek #{idx} ({short_id})", "callback_data": f"cl_ref:{mac_hex}"},
+                        {"text": "🔕 Stop", "callback_data": f"cl_unwatch:{mac_hex}"},
+                    ])
+            conn.close()
+        _tg_send(token, chat_id, "\n".join(lines), reply_markup={"inline_keyboard": kb_rows} if kb_rows else None)
+        return
+
+    if cmd == "/untrack":
+        if not arg:
+            _tg_send(token, chat_id, "Gunakan: <code>/untrack ip_atau_mac</code> atau <code>/untrack all</code> untuk menghentikan semua pemantauan.")
+            return
+        if arg.strip().lower() in ("all", "semua", "*"):
+            cnt = db_clear_client_watches()
+            _tg_send(token, chat_id, f"🔕 Pemantauan dihentikan untuk <b>{cnt}</b> klien.")
+            return
+        mac_hex = _extract_mac_hex(arg)
+        target_mac = _format_mac_colon(arg) if len(mac_hex) == 12 else ""
+        if not target_mac:
+            res = search_wifi_clients(arg, status="all", limit=5, live_fallback=False)
+            if res["clients"]:
+                target_mac = res["clients"][0]["mac"]
+        if not target_mac:
+            _tg_send(token, chat_id, f"Klien <code>{_tg_escape(arg)}</code> tidak ditemukan dalam daftar pantauan.")
+            return
+        removed = db_delete_client_watch(target_mac)
+        if removed:
+            _tg_send(token, chat_id, f"🔕 Pemantauan real-time untuk <code>{target_mac}</code> berhasil dihentikan.")
+        else:
+            _tg_send(token, chat_id, f"ℹ️ Klien <code>{target_mac}</code> memang tidak sedang dipantau.")
+        return
+
+    if cmd == "/status":
+        _tg_typing(token, chat_id)
+        with FLEET_LOCK:
+            cached_fleet = list(FLEET_CACHE.get("devices") or [])
+        if not cached_fleet:
+            snap = collect_unified_fleet_snapshot(include_roaming=False, include_telegram=False, include_rf_samples=False)
+            cached_fleet = snap.get("devices") or []
+        total = len(cached_fleet)
+        on = [d for d in cached_fleet if d.get("online")]
+        off = [d for d in cached_fleet if not d.get("online")]
+        clients = sum(int(d.get("clients_count") or 0) for d in on)
+        avg_cpu = round(sum(int(d.get("cpu_load") or 0) for d in on) / len(on)) if on else 0
+        lines = [
+            "📊 <b>Status Wi-Fi RSAM</b>",
+            f"• AP Online: <b>{len(on)}/{total}</b> ({round(len(on)/total*100) if total else 0}%)",
+            f"• AP Offline: <b>{len(off)}</b>",
+            f"• Total Klien Aktif: <b>{clients}</b>",
+            f"• Rata-rata CPU: <b>{avg_cpu}%</b>",
+        ]
+        if off:
+            off_names = ", ".join(f"{d.get('name')} ({d.get('host')})" for d in off[:10])
+            lines.append(f"\n🔴 <b>Offline:</b> {_tg_escape(off_names)}")
+        _tg_send(token, chat_id, "\n".join(lines))
+        return
+
+    if cmd == "/scan":
+        _tg_send(token, chat_id, "🔍 Memindai seluruh AP (SSID, password, VLAN, radio)...")
+        _tg_typing(token, chat_id)
+        snap = run_fleet_audit()
+        s = snap["summary"]
+        lines = [
+            f"✅ <b>Audit Semua AP Selesai</b> ({snap['duration_sec']}s)",
+            f"• Online: <b>{s['online_aps']}/{s['total_aps']}</b> | Offline: <b>{s['offline_aps']}</b>",
+            f"• Lengkap &amp; sesuai standar: <b>{s['clean_aps']} AP</b>",
+            f"• Perlu perhatian: <b>{s['aps_with_issues']} AP</b>",
+            f"  - SSID kurang/beda: <b>{s['ssid_issue_aps']}</b>",
+            f"  - Password kosong: <b>{s['password_missing_aps']}</b> | beda hash: <b>{s['password_mismatch_aps']}</b>",
+            f"  - VLAN: <b>{s['vlan_issue_aps']}</b> | Radio/Bridge: <b>{s['radio_issue_aps']}</b>",
+            "",
+            "<b>SSID Standar:</b>",
+        ]
+        for b in snap["ssid_baselines"]:
+            if not b["is_standard"]:
+                continue
+            pwd_s = (
+                f"🔒 #{b['majority_password_hash']} (open={b['open_ifaces']})"
+                if b["expected_password_set"]
+                else "🔓 Open"
+            )
+            lines.append(f"• <b>{_tg_escape(b['ssid'])}</b>: {b['ap_count']}/{s['online_aps']} AP · {pwd_s} · {b['majority_vlan']}")
+        lines.append("\n💬 Ketik pertanyaan atau minta AI buat rencana push perbaikan langsung di chat ini!")
+        _tg_send(token, chat_id, "\n".join(lines))
+        return
+
+    if cmd == "/ssids":
+        _tg_typing(token, chat_id)
+        with _FLEET_AUDIT_LOCK:
+            audit = _FLEET_AUDIT_CACHE
+        if not audit:
+            audit = run_fleet_audit()
+        s = audit["summary"]
+        lines = [f"📶 <b>Daftar SSID ({s['online_aps']} AP online)</b>\n"]
+        for b in audit["ssid_baselines"]:
+            tag = "⭐" if b["is_standard"] else "•"
+            pwd_s = (
+                f"🔒 #{b['majority_password_hash']}" + (f" ({len(b['password_hash_variants'])} varian!)" if len(b["password_hash_variants"]) > 1 else "")
+                if b["expected_password_set"]
+                else "🔓 Open"
+            )
+            lines.append(
+                f"{tag} <b>{_tg_escape(b['ssid'])}</b> — {b['ap_count']} AP "
+                f"(2.4G:{b['band_2g_ap_count']} 5G:{b['band_5g_ap_count']}) · {pwd_s} · {b['majority_vlan']}"
+            )
+        _tg_send(token, chat_id, "\n".join(lines))
+        return
+
+    if cmd == "/ap":
+        if not arg:
+            _tg_send(token, chat_id, "Gunakan: /ap <code>nama_atau_ip</code>\nContoh: <code>/ap masjid</code> atau <code>/ap 10.100.101.33</code>")
+            return
+        _tg_typing(token, chat_id)
+        matches = _tg_filter_devices(arg)
+        if not matches:
+            _tg_send(token, chat_id, f"AP dengan kata kunci <code>{_tg_escape(arg)}</code> tidak ditemukan.")
+            return
+        target = matches[0]
+        ap = _audit_single_ap(target)
+        if not ap["online"]:
+            _tg_send(token, chat_id, f"🔴 <b>{_tg_escape(ap['device_name'])}</b> (<code>{ap['host']}</code>) OFFLINE\nError: {_tg_escape(ap.get('error') or '-')}")
+            return
+        lines = [
+            f"📡 <b>{_tg_escape(ap['device_name'])}</b> (<code>{ap['host']}</code>)",
+            f"Board: {_tg_escape(ap['board'])} | ROS: {_tg_escape(ap['version'])} | CPU: {ap['cpu_load']}% | Uptime: {_tg_escape(ap['uptime'])}",
+            "",
+            "<b>Radio &amp; SSID:</b>",
+        ]
+        for w in ap["wireless"]:
+            st = "🔴 OFF" if w["disabled"] else "🟢 ON"
+            pwd = f"🔒 #{w['password_hash']} ({w['password_len']} kar)" if w["password_set"] else "🔓 Open"
+            lines.append(
+                f"• <code>{w['name']}</code> ({w['band']}, {st}): <b>{_tg_escape(w['ssid'] or '(kosong)')}</b> · {pwd} · {w['vlan_label']}"
+            )
+        if ap["insecure_services"]:
+            lines.append(f"\n⚠️ Service aktif: <code>{', '.join(ap['insecure_services'])}</code>")
+        if len(matches) > 1:
+            others = ", ".join(m["name"] for m in matches[1:6])
+            lines.append(f"\n<i>({len(matches) - 1} AP lain juga cocok: {_tg_escape(others)})</i>")
+        _tg_send(token, chat_id, "\n".join(lines))
+        return
+
+    if cmd == "/memori":
+        mems = db_list_ai_memories()
+        if not mems:
+            _tg_send(token, chat_id, "🧠 Belum ada Memori Permanen AI.\nTambahkan lewat <code>/ingat catatan aturan Anda</code> atau langsung ketik <i>\"Ingat ya, ...\"</i> di chat.")
+            return
+        lines = [f"🧠 <b>Memori Permanen AI ({len(mems)})</b>\n"]
+        for m in mems[:25]:
+            lines.append(f"• [{m['category'].upper()}] {_tg_escape(m['content'])} <i>({m['updated_at_str']})</i>")
+        _tg_send(token, chat_id, "\n".join(lines))
+        return
+
+    if cmd == "/ingat":
+        if len(arg) < 4:
+            _tg_send(token, chat_id, "Gunakan: <code>/ingat APM-KEUANGAN-KASIR khusus SSID RSAM Kasir jangan diubah</code>")
+            return
+        cat = "exception" if any(k in arg.lower() for k in ("jangan", "khusus", "sengaja", "biarkan", "kecuali")) else "rule"
+        rec = db_add_ai_memory(arg, category=cat, source="user")
+        if rec:
+            _tg_send(token, chat_id, f"🧠 Tersimpan di Memori Permanen AI:\n<b>[{rec['category'].upper()}]</b> {_tg_escape(rec['content'])}")
+        return
+
+    if cmd == "/reset":
+        created = db_create_ai_session(title=f"[TG {chat_id}] Chat Bot Telegram")
+        with _TG_STATE_LOCK:
+            _TG_CHAT_SESSIONS[chat_id] = created["session_id"]
+            _TG_AWAITING_PWD.pop(chat_id, None)
+        _tg_send(token, chat_id, "✨ Sesi chat baru dimulai! Seluruh Memori Permanen AI tetap aktif dan diingat.")
+        return
+
+    if cmd == "/setpass":
+        segs = [s.strip() for s in arg.split("|")]
+        if len(segs) < 2 or not segs[0] or len(segs[1]) < 8:
+            _tg_send(token, chat_id, "Format: <code>/setpass NamaSSID | PasswordBaruMin8 | [filter_ap_opsional]</code>\nContoh: <code>/setpass RSU Anwar Medika | SandiBaru2026 | melati</code>")
+            return
+        _tg_delete_msg(token, chat_id, message_id)
+        ssid, pwd = segs[0], segs[1]
+        flt = segs[2] if len(segs) >= 3 else "all"
+        targets = _tg_filter_devices(flt)
+        if not targets:
+            _tg_send(token, chat_id, f"Tidak ada AP yang cocok dengan filter <code>{_tg_escape(flt)}</code>.")
+            return
+        prop = _tg_register_direct_proposal(
+            chat_id,
+            "rotate_password",
+            f"Ganti Password SSID '{ssid}' ({len(targets)} AP)",
+            f"Memperbarui password WPA2-PSK untuk SSID '{ssid}' pada {len(targets)} AP terpilih (aman, profile terpisah bila dipakai bersama SSID lain).",
+            targets,
+            {"target_ssid": ssid},
+            password=pwd,
+        )
+        if prop:
+            card_txt, kb = _tg_format_proposal_card(prop, has_pwd_ready=True)
+            _tg_send(token, chat_id, card_txt, reply_markup=kb)
+        return
+
+    if cmd == "/rename":
+        segs = [s.strip() for s in arg.split("|")]
+        if len(segs) < 2 or not segs[0] or not segs[1]:
+            _tg_send(token, chat_id, "Format: <code>/rename SSID_Lama | SSID_Baru | [password_baru_opsional] | [filter_ap_opsional]</code>")
+            return
+        old_ssid, new_ssid = segs[0], segs[1]
+        pwd = ""
+        flt = "all"
+        if len(segs) == 3:
+            if len(segs[2]) >= 8 and " " not in segs[2]:
+                pwd = segs[2]
+            else:
+                flt = segs[2]
+        elif len(segs) >= 4:
+            pwd = segs[2]
+            flt = segs[3]
+        if pwd:
+            _tg_delete_msg(token, chat_id, message_id)
+            if len(pwd) < 8:
+                _tg_send(token, chat_id, "Password baru minimal 8 karakter.")
+                return
+        targets = _tg_filter_devices(flt)
+        if not targets:
+            _tg_send(token, chat_id, f"Tidak ada AP yang cocok dengan filter <code>{_tg_escape(flt)}</code>.")
+            return
+        prop = _tg_register_direct_proposal(
+            chat_id,
+            "rename_ssid",
+            f"Ganti SSID '{old_ssid}' → '{new_ssid}' ({len(targets)} AP)",
+            f"Mengubah SSID '{old_ssid}' menjadi '{new_ssid}'" + (" + password baru" if pwd else "") + f" pada {len(targets)} AP.",
+            targets,
+            {"target_ssid": old_ssid, "new_ssid": new_ssid},
+            password=pwd or None,
+        )
+        if prop:
+            card_txt, kb = _tg_format_proposal_card(prop, has_pwd_ready=bool(pwd))
+            _tg_send(token, chat_id, card_txt, reply_markup=kb)
+        return
+
+    if cmd == "/addssid":
+        segs = [s.strip() for s in arg.split("|")]
+        if len(segs) < 2 or not segs[0]:
+            _tg_send(
+                token,
+                chat_id,
+                "Format: <code>/addssid NamaSSID | open atau PasswordMin8 | [VLAN] | [filter_ap]</code>\n"
+                "Contoh: <code>/addssid RSAM-TAMU | open | 200 | melati</code>",
+            )
+            return
+        ssid = segs[0]
+        sec_arg = segs[1]
+        vlan_id = int(segs[2]) if len(segs) >= 3 and segs[2].isdigit() else None
+        flt = segs[3] if len(segs) >= 4 else "all"
+        params: dict = {
+            "target_ssid": ssid,
+            "bands": ["2g", "5g"],
+            "vlan_mode": "use-tag" if vlan_id else "no-tag",
+            "vlan_id": vlan_id,
+            "add_bridge": True,
+            "bridge_name": "bridge1",
+        }
+        pwd = None
+        if sec_arg.lower() == "open":
+            params["security_mode"] = "open"
+        elif sec_arg.lower().startswith("copy:"):
+            params["security_mode"] = "password"
+            params["copy_password_from_ssid"] = sec_arg.split(":", 1)[1].strip()
+        else:
+            if len(sec_arg) < 8:
+                _tg_send(token, chat_id, "Password minimal 8 karakter, atau tulis <code>open</code> untuk tanpa sandi.")
+                return
+            _tg_delete_msg(token, chat_id, message_id)
+            params["security_mode"] = "password"
+            pwd = sec_arg
+
+        targets = _tg_filter_devices(flt)
+        if not targets:
+            _tg_send(token, chat_id, f"Tidak ada AP yang cocok dengan filter <code>{_tg_escape(flt)}</code>.")
+            return
+        prop = _tg_register_direct_proposal(
+            chat_id,
+            "create_ssid",
+            f"Tambah Virtual SSID '{ssid}' ({len(targets)} AP)",
+            f"Membuat Virtual AP '{ssid}' di band 2.4 & 5 GHz pada {len(targets)} AP.",
+            targets,
+            params,
+            password=pwd,
+        )
+        if prop:
+            card_txt, kb = _tg_format_proposal_card(prop, has_pwd_ready=bool(pwd) or params.get("security_mode") == "open" or bool(params.get("copy_password_from_ssid")))
+            _tg_send(token, chat_id, card_txt, reply_markup=kb)
+        return
+
+    if cmd == "/delssid":
+        segs = [s.strip() for s in arg.split("|")]
+        if not segs[0]:
+            _tg_send(token, chat_id, "Format: <code>/delssid NamaVirtualSSID | [filter_ap_opsional]</code>")
+            return
+        ssid = segs[0]
+        flt = segs[1] if len(segs) >= 2 else "all"
+        targets = _tg_filter_devices(flt)
+        if not targets:
+            _tg_send(token, chat_id, f"Tidak ada AP yang cocok dengan filter <code>{_tg_escape(flt)}</code>.")
+            return
+        prop = _tg_register_direct_proposal(
+            chat_id,
+            "delete_ssid",
+            f"Hapus Virtual SSID '{ssid}' ({len(targets)} AP)",
+            f"Menghapus Virtual AP '{ssid}' + port bridge + profile sec-* tidak terpakai (radio master aman dilewati).",
+            targets,
+            {"target_ssid": ssid, "remove_unused_profile": True},
+        )
+        if prop:
+            card_txt, kb = _tg_format_proposal_card(prop)
+            _tg_send(token, chat_id, card_txt, reply_markup=kb)
+        return
+
+    if cmd == "/reboot":
+        if not arg:
+            _tg_send(token, chat_id, "Gunakan: <code>/reboot nama_atau_ip_ap</code>")
+            return
+        matches = _tg_filter_devices(arg)
+        if not matches:
+            _tg_send(token, chat_id, f"AP <code>{_tg_escape(arg)}</code> tidak ditemukan.")
+            return
+        target = matches[0]
+        kb = {
+            "inline_keyboard": [[
+                {"text": "🔄 Ya, Reboot AP", "callback_data": f"rb_go:{target['id']}"},
+                {"text": "❌ Batal", "callback_data": f"rb_no:{target['id']}"},
+            ]]
+        }
+        _tg_send(
+            token,
+            chat_id,
+            f"⚠️ <b>Konfirmasi Reboot AP</b>\nAP: <b>{_tg_escape(target['name'])}</b> (<code>{target['host']}</code>)\nKoneksi Wi-Fi pada AP ini akan terputus ~30–60 detik.",
+            reply_markup=kb,
+        )
+        return
+
+    _tg_send(token, chat_id, f"Perintah <code>{_tg_escape(cmd)}</code> tidak dikenal. Ketik /help untuk melihat daftar perintah, atau chat langsung tanpa garis miring.")
+
+
+def _tg_handle_text_message(token: str, chat_id: str, message_id: int, text: str):
+    # Cek apakah sedang menunggu input password untuk sebuah kartu proposal
+    with _TG_STATE_LOCK:
+        awaiting_pid = _TG_AWAITING_PWD.get(chat_id)
+    if awaiting_pid:
+        _tg_delete_msg(token, chat_id, message_id)
+        pwd = text.strip()
+        if pwd.lower() in ("batal", "cancel"):
+            with _TG_STATE_LOCK:
+                _TG_AWAITING_PWD.pop(chat_id, None)
+            _tg_send(token, chat_id, "Input password dibatalkan.")
+            return
+        if len(pwd) < 8:
+            _tg_send(token, chat_id, "⚠️ Password WPA2-PSK minimal 8 karakter. Kirim ulang password atau ketik <code>batal</code>.")
+            return
+        with _TG_STATE_LOCK:
+            _TG_AWAITING_PWD.pop(chat_id, None)
+            _TG_PENDING_PWDS[awaiting_pid] = pwd
+        with _AI_PROPOSALS_LOCK:
+            prop = _AI_PROPOSALS_STORE.get(awaiting_pid) or db_load_ai_proposal(awaiting_pid)
+        if not prop:
+            _tg_send(token, chat_id, "⚠️ Proposal sudah kedaluwarsa. Minta AI membuat rencana ulang.")
+            return
+        card_txt, kb = _tg_format_proposal_card(prop, has_pwd_ready=True)
+        _tg_send(token, chat_id, f"🔑 Password diterima (pesan Anda sudah coba dihapus demi keamanan).\n\n{card_txt}", reply_markup=kb)
+        return
+
+    # Cek jika user mengetik langsung IP klien / MAC address atau "cari/track <ip/mac>" tanpa slash -> respon super cepat + tombol interaktif!
+    direct_query, want_track = _tg_detect_direct_client_intent(text)
+    if direct_query:
+        _tg_send_client_lookup(token, chat_id, direct_query, auto_track=want_track)
+        return
+
+    # Chat biasa -> teruskan ke AI Fleet Audit & Memory Agent (sesi persisten!)
+    _tg_typing(token, chat_id)
+    sid = _tg_get_session_id(chat_id)
+    try:
+        res = api_ai_fleet_chat(FleetAiChatReq(message=text, session_id=sid, auto_scan=True))
+    except Exception as e:
+        _tg_send(token, chat_id, f"❌ Gagal memproses permintaan AI: {_tg_escape(str(e))}")
+        return
+
+    reply_html = _tg_md_to_html(res.get("reply") or "")
+    saved_mems = res.get("saved_memories") or []
+    if saved_mems:
+        mem_lines = "\n".join(f"🧠 <i>Tersimpan di Memori AI: {_tg_escape(m['content'])}</i>" for m in saved_mems)
+        reply_html = f"{reply_html}\n\n{mem_lines}"
+    engine_lbl = res.get("engine") or "AI"
+    scan_tag = " · +Scan Baru" if res.get("did_scan") else ""
+    reply_html = f"{reply_html}\n\n<i>✨ {_tg_escape(engine_lbl)}{scan_tag}</i>"
+    _tg_send(token, chat_id, reply_html)
+
+    # Kirim kartu persetujuan push jika AI mengusulkan aksi
+    for prop in (res.get("proposed_actions") or []):
+        card_txt, kb = _tg_format_proposal_card(prop, has_pwd_ready=False)
+        _tg_send(token, chat_id, card_txt, reply_markup=kb)
+
+
+def _tg_handle_callback(token: str, cb: dict):
+    cb_id = cb.get("id") or ""
+    data = str(cb.get("data") or "")
+    msg = cb.get("message") or {}
+    chat = msg.get("chat") or {}
+    chat_id = str(chat.get("id") or "")
+    message_id = msg.get("message_id")
+    cfg = load_telegram_config()
+
+    if not _tg_is_authorized(chat_id, cfg):
+        _tg_answer_cb(token, cb_id, "⛔ Akses ditolak: Chat ID bukan admin.", show_alert=True)
+        return
+
+    if ":" not in data:
+        _tg_answer_cb(token, cb_id)
+        return
+    op, target_id = data.split(":", 1)
+
+    # Client Locator & Live Tracking callbacks
+    if op in ("cl_show", "cl_ref", "cl_live", "cl_trail", "cl_watch", "cl_unwatch"):
+        mac_colon = _format_mac_colon(target_id)
+        if op == "cl_live":
+            _tg_answer_cb(token, cb_id, "Memindai seluruh AP secara langsung...")
+            _tg_typing(token, chat_id)
+            try:
+                probe_fleet_clients_and_record()
+            except Exception:
+                pass
+            client, trail = get_client_trail_records(mac_colon, limit=15)
+            if not client:
+                _tg_send(token, chat_id, f"❌ Klien <code>{_tg_escape(mac_colon)}</code> belum ditemukan di AP mana pun.")
+                return
+            card_txt, kb = _tg_format_client_card(
+                client,
+                trail=trail,
+                show_hops=5,
+                note_banner="📡 <i>Baru saja disegarkan langsung dari seluruh AP.</i>",
+            )
+            if message_id:
+                _tg_edit(token, chat_id, message_id, card_txt, reply_markup=kb)
+            else:
+                _tg_send(token, chat_id, card_txt, reply_markup=kb)
+            return
+
+        if op == "cl_trail":
+            _tg_answer_cb(token, cb_id, "Memuat riwayat roaming...")
+            client, trail = get_client_trail_records(mac_colon, limit=15)
+            if not client:
+                _tg_send(token, chat_id, f"❌ Klien <code>{_tg_escape(mac_colon)}</code> tidak ditemukan.")
+                return
+            txt, kb = _tg_format_client_trail(client, trail)
+            _tg_send(token, chat_id, txt, reply_markup=kb)
+            return
+
+        if op == "cl_watch":
+            db_upsert_client_watch(mac_colon, chat_id=chat_id, notify_telegram=True)
+            _tg_answer_cb(token, cb_id, "🔔 Pemantauan real-time diaktifkan!")
+            client, trail = get_client_trail_records(mac_colon, limit=15)
+            if client:
+                card_txt, kb = _tg_format_client_card(
+                    client,
+                    trail=trail,
+                    show_hops=5,
+                    note_banner="🔔 <b>Pemantauan Real-Time AKTIF!</b> Bot akan kirim alert setiap klien pindah AP / offline / online / sinyal lemah.",
+                )
+                if message_id:
+                    _tg_edit(token, chat_id, message_id, card_txt, reply_markup=kb)
+                else:
+                    _tg_send(token, chat_id, card_txt, reply_markup=kb)
+            return
+
+        if op == "cl_unwatch":
+            db_delete_client_watch(mac_colon)
+            _tg_answer_cb(token, cb_id, "🔕 Pemantauan dihentikan")
+            client, trail = get_client_trail_records(mac_colon, limit=15)
+            if client:
+                card_txt, kb = _tg_format_client_card(
+                    client,
+                    trail=trail,
+                    show_hops=4,
+                    note_banner="🔕 <i>Pemantauan real-time untuk klien ini sudah dihentikan.</i>",
+                )
+                if message_id:
+                    _tg_edit(token, chat_id, message_id, card_txt, reply_markup=kb)
+                else:
+                    _tg_send(token, chat_id, card_txt, reply_markup=kb)
+            return
+
+        # cl_show / cl_ref
+        _tg_answer_cb(token, cb_id, "Memperbarui posisi klien...")
+        client, trail = get_client_trail_records(mac_colon, limit=15)
+        if not client:
+            _tg_send(token, chat_id, f"❌ Klien <code>{_tg_escape(mac_colon)}</code> tidak ditemukan.")
+            return
+        card_txt, kb = _tg_format_client_card(client, trail=trail, show_hops=4)
+        if op == "cl_ref" and message_id:
+            _tg_edit(token, chat_id, message_id, card_txt, reply_markup=kb)
+        else:
+            _tg_send(token, chat_id, card_txt, reply_markup=kb)
+        return
+
+    # Reboot confirmation callbacks
+    if op == "rb_no":
+        _tg_answer_cb(token, cb_id, "Reboot dibatalkan")
+        if message_id:
+            _tg_edit(token, chat_id, message_id, "❌ Reboot dibatalkan.", reply_markup={"inline_keyboard": []})
+        return
+    if op == "rb_go":
+        _tg_answer_cb(token, cb_id, "Mengirim perintah reboot...")
+        try:
+            dev = get_device(target_id)
+            with get_device_lock(dev["host"]), MT(dev) as mt:
+                mt.resource("/system").call("reboot")
+            if message_id:
+                _tg_edit(
+                    token,
+                    chat_id,
+                    message_id,
+                    f"🔄 Perintah reboot berhasil dikirim ke <b>{_tg_escape(dev['name'])}</b> (<code>{dev['host']}</code>).",
+                    reply_markup={"inline_keyboard": []},
+                )
+        except Exception as e:
+            _tg_send(token, chat_id, f"❌ Gagal reboot: {_tg_escape(str(e))}")
+        return
+
+    # AI Proposal callbacks
+    with _AI_PROPOSALS_LOCK:
+        prop = _AI_PROPOSALS_STORE.get(target_id) or db_load_ai_proposal(target_id)
+        if prop:
+            _AI_PROPOSALS_STORE[target_id] = prop
+    if not prop:
+        _tg_answer_cb(token, cb_id, "Usulan sudah kedaluwarsa.", show_alert=True)
+        return
+
+    with _TG_STATE_LOCK:
+        pwd = _TG_PENDING_PWDS.get(target_id)
+
+    if op == "ai_pwd":
+        with _TG_STATE_LOCK:
+            _TG_AWAITING_PWD[chat_id] = target_id
+        _tg_answer_cb(token, cb_id, "Kirim password baru di chat")
+        _tg_send(
+            token,
+            chat_id,
+            f"🔑 Balas chat ini dengan <b>password WPA2-PSK baru</b> (minimal 8 karakter) untuk:\n<b>{_tg_escape(prop['title'])}</b>\n<i>(Ketik <code>batal</code> untuk membatalkan)</i>",
+        )
+        return
+
+    if op == "ai_rej":
+        try:
+            api_ai_fleet_action_reject(FleetAiActionRejectReq(proposal_id=target_id))
+        except Exception:
+            pass
+        with _TG_STATE_LOCK:
+            _TG_PENDING_PWDS.pop(target_id, None)
+        _tg_answer_cb(token, cb_id, "Usulan ditolak")
+        if message_id:
+            _tg_edit(
+                token,
+                chat_id,
+                message_id,
+                f"❌ <b>DITOLAK</b> — {_tg_escape(prop['title'])}\n<i>Tidak ada perubahan yang dikirim ke router.</i>",
+                reply_markup={"inline_keyboard": []},
+            )
+        return
+
+    if op == "ai_back":
+        _tg_answer_cb(token, cb_id)
+        if message_id:
+            card_txt, kb = _tg_format_proposal_card(prop, has_pwd_ready=bool(pwd))
+            _tg_edit(token, chat_id, message_id, card_txt, reply_markup=kb)
+        return
+
+    if op == "ai_ask":
+        _tg_answer_cb(token, cb_id, "Konfirmasi akhir diperlukan")
+        cnt = len(prop.get("device_ids") or [])
+        kb = {
+            "inline_keyboard": [[
+                {"text": f"🚀 YA, PUSH KE {cnt} AP", "callback_data": f"ai_go:{target_id}"},
+                {"text": "⬅️ Kembali", "callback_data": f"ai_back:{target_id}"},
+            ]]
+        }
+        if message_id:
+            _tg_edit(
+                token,
+                chat_id,
+                message_id,
+                f"⚠️ <b>KONFIRMASI AKHIR PUSH</b>\n\n<b>{_tg_escape(prop['title'])}</b>\nTarget: <b>{cnt} AP</b>\n\nTekan tombol di bawah untuk langsung menerapkan konfigurasi ke router MikroTik:",
+                reply_markup=kb,
+            )
+        return
+
+    if op in ("ai_dry", "ai_go"):
+        is_dry = op == "ai_dry"
+        _tg_answer_cb(token, cb_id, "Menjalankan simulasi..." if is_dry else "Menerapkan konfigurasi ke AP...")
+        _tg_typing(token, chat_id)
+        try:
+            res = api_ai_fleet_action_execute(
+                FleetAiActionExecuteReq(
+                    proposal_id=target_id,
+                    approved=not is_dry,
+                    dry_run=is_dry,
+                    password=pwd,
+                )
+            )
+        except HTTPException as he:
+            _tg_send(token, chat_id, f"⚠️ {_tg_escape(str(he.detail))}")
+            return
+        except Exception as e:
+            _tg_send(token, chat_id, f"❌ Gagal eksekusi: {_tg_escape(str(e))}")
+            return
+
+        if not is_dry:
+            with _TG_STATE_LOCK:
+                _TG_PENDING_PWDS.pop(target_id, None)
+
+        sm = res["summary"]
+        header = (
+            f"🔍 <b>Hasil Simulasi (Dry-Run)</b> — {_tg_escape(prop['title'])}"
+            if is_dry
+            else f"✅ <b>Push Selesai!</b> — {_tg_escape(prop['title'])}"
+        )
+        lines = [
+            header,
+            f"<i>{_tg_escape(res.get('note') or '')}</i>",
+            f"Berhasil: <b>{sm['success']}</b> | Lewati: <b>{sm['skipped']}</b> | Gagal: <b>{sm['failed']}</b>\n",
+        ]
+        for r in (res.get("results") or [])[:20]:
+            ic = "✅" if r["status"] == "ok" else ("⏭" if r["status"] == "skipped" else "❌")
+            lines.append(f"{ic} <b>{_tg_escape(r['device_name'])}</b>: {_tg_escape(r['message'])}")
+        if len(res.get("results") or []) > 20:
+            lines.append(f"<i>...dan {len(res['results']) - 20} AP lainnya.</i>")
+
+        if not is_dry and message_id:
+            _tg_edit(
+                token,
+                chat_id,
+                message_id,
+                f"✅ <b>SELESAI DI-PUSH</b> — {_tg_escape(prop['title'])}\nBerhasil: {sm['success']} | Lewati: {sm['skipped']} | Gagal: {sm['failed']}",
+                reply_markup={"inline_keyboard": []},
+            )
+        _tg_send(token, chat_id, "\n".join(lines))
+
+
+def _tg_process_update(token: str, upd: dict):
+    try:
+        if "callback_query" in upd:
+            _tg_handle_callback(token, upd["callback_query"])
+            return
+
+        msg = upd.get("message") or {}
+        if not msg:
+            return
+        chat = msg.get("chat") or {}
+        _tg_record_seen_chat(chat)
+        chat_id = str(chat.get("id") or "")
+        message_id = int(msg.get("message_id") or 0)
+        text = str(msg.get("text") or "").strip()
+        if not text:
+            return
+
+        cfg = load_telegram_config()
+        if not _tg_is_authorized(chat_id, cfg):
+            _tg_send(
+                token,
+                chat_id,
+                f"⛔ <b>Akses Ditolak</b>\nChat ID Anda (<code>{_tg_escape(chat_id)}</code>) belum terdaftar sebagai admin Wi-Fi RSAM.",
+            )
+            return
+
+        if text.startswith("/"):
+            _tg_handle_command(token, chat_id, message_id, text)
+        else:
+            _tg_handle_text_message(token, chat_id, message_id, text)
+    except Exception as e:
+        print(f"[TG-BOT] update handler error: {type(e).__name__}: {e}")
+
+
+def _telegram_bot_poller_loop():
+    """Long-polling daemon untuk kontrol 2-arah & chat AI lewat Bot Telegram."""
+    offset: int | None = None
+    registered_token = ""
+    worker_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tg-bot")
+
+    while True:
+        try:
+            cfg = load_telegram_config()
+            token = (cfg.get("bot_token") or "").strip()
+            active = bool(cfg.get("bot_control_enabled", True)) and bool(token)
+            if not active:
+                _TG_POLLER_STATE["running"] = False
+                time.sleep(5)
+                continue
+
+            if token != registered_token:
+                try:
+                    me = _tg_api(token, "getMe", timeout=10)
+                    if me.get("ok"):
+                        _TG_POLLER_STATE["bot_username"] = me["result"].get("username") or ""
+                    _tg_api(
+                        token,
+                        "setMyCommands",
+                        {
+                            "commands": [
+                                {"command": "cari", "description": "Cari klien Wi-Fi via IP, MAC, atau nama"},
+                                {"command": "track", "description": "Lacak & pantau real-time klien (IP/MAC)"},
+                                {"command": "tracked", "description": "Daftar klien yang sedang dipantau"},
+                                {"command": "untrack", "description": "Hentikan pemantauan klien"},
+                                {"command": "status", "description": "Ringkasan AP online/offline & klien"},
+                                {"command": "scan", "description": "Audit semua AP (SSID, password, VLAN)"},
+                                {"command": "ssids", "description": "Daftar semua SSID & status password"},
+                                {"command": "ap", "description": "Cek detail 1 AP (contoh: /ap melati)"},
+                                {"command": "setpass", "description": "Ganti password SSID (butuh persetujuan)"},
+                                {"command": "rename", "description": "Ganti nama SSID + sandi (butuh persetujuan)"},
+                                {"command": "addssid", "description": "Tambah Virtual SSID baru (butuh persetujuan)"},
+                                {"command": "delssid", "description": "Hapus Virtual SSID (butuh persetujuan)"},
+                                {"command": "reboot", "description": "Reboot 1 AP (dengan konfirmasi)"},
+                                {"command": "memori", "description": "Lihat Memori Permanen AI"},
+                                {"command": "ingat", "description": "Simpan aturan permanen ke AI"},
+                                {"command": "reset", "description": "Mulai sesi chat AI baru"},
+                                {"command": "help", "description": "Panduan & daftar perintah bot"},
+                            ]
+                        },
+                        timeout=10,
+                    )
+                    # Skip pesan lama sebelum server nyala agar tidak mengeksekusi backlog lama
+                    init_upds = _tg_api(token, "getUpdates", {"timeout": 0, "limit": 100}, timeout=12)
+                    if init_upds.get("ok") and init_upds.get("result"):
+                        for u in init_upds["result"]:
+                            if u.get("message", {}).get("chat"):
+                                _tg_record_seen_chat(u["message"]["chat"])
+                        offset = init_upds["result"][-1]["update_id"] + 1
+                    registered_token = token
+                    _TG_POLLER_STATE["last_error"] = ""
+                except Exception as e:
+                    _TG_POLLER_STATE["running"] = False
+                    _TG_POLLER_STATE["last_error"] = str(e)[:180]
+                    time.sleep(8)
+                    continue
+
+            _TG_POLLER_STATE["running"] = True
+            params: dict = {
+                "timeout": 25,
+                "limit": 30,
+                "allowed_updates": ["message", "callback_query"],
+            }
+            if offset is not None:
+                params["offset"] = offset
+
+            resp = _tg_api(token, "getUpdates", params, timeout=35)
+            if resp.get("ok"):
+                _TG_POLLER_STATE["last_error"] = ""
+                for upd in resp.get("result") or []:
+                    offset = upd["update_id"] + 1
+                    _TG_POLLER_STATE["last_update_ts"] = time.time()
+                    worker_pool.submit(_tg_process_update, token, upd)
+        except urllib.error.HTTPError as he:
+            code = getattr(he, "code", 0)
+            _TG_POLLER_STATE["last_error"] = f"HTTP {code}"
+            time.sleep(10 if code == 409 else 5)
+        except Exception as e:
+            _TG_POLLER_STATE["last_error"] = f"{type(e).__name__}: {e}"[:180]
+            time.sleep(5)
 
 def _format_alert_duration(seconds: float) -> str:
     sec = max(0, int(round(seconds)))
@@ -10949,6 +13132,7 @@ def _client_count() -> int:
 init_rrm_db()
 threading.Thread(target=_unified_fleet_collector_loop, daemon=True, name="UnifiedFleetCollector").start()
 threading.Thread(target=_rrm_auto_loop, daemon=True, name="rrm-auto").start()
+threading.Thread(target=_telegram_bot_poller_loop, daemon=True, name="TelegramBotPoller").start()
 
 
 # ---------- AI auto-push: recommendations → applied by the backend, no clicking ----------

@@ -46,6 +46,8 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
     enabled: false,
     bot_token: '',
     chat_id: '',
+    bot_control_enabled: true,
+    allowed_chat_ids: [],
     notify_on_down: true,
     notify_on_recovery: true,
     notify_on_high_cpu: true,
@@ -56,6 +58,7 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
     down_confirm_strikes: 3,
     down_cooldown_sec: 300,
   });
+  const [allowedIdsText, setAllowedIdsText] = useState('');
 
   const loadConfig = async () => {
     setLoading(true);
@@ -64,10 +67,13 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
       if (res?.config) {
         setConfig({
           ...res.config,
+          bot_control_enabled: res.config.bot_control_enabled ?? true,
+          allowed_chat_ids: res.config.allowed_chat_ids || [],
           // Token mentah tidak pernah dikirim server — biarkan kosong,
           // tampilkan versi tersamar sebagai placeholder saja.
           bot_token: '',
         });
+        setAllowedIdsText((res.config.allowed_chat_ids || []).join(', '));
         setTokenDirty(false);
       }
     } catch (err) {
@@ -100,7 +106,11 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
     setSaving(true);
     setTestResult(null);
     try {
-      const payload: TelegramConfig = { ...config };
+      const parsedAllowed = allowedIdsText
+        .split(/[,\n\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const payload: TelegramConfig = { ...config, allowed_chat_ids: parsedAllowed };
       // Hanya kirim token kalau user memang mengetik token baru.
       if (!tokenDirty) delete payload.bot_token;
       const res = await api.saveTelegramConfig(payload);
@@ -297,7 +307,7 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={handleDetectBot}
-                      disabled={detectingBot || !config.bot_token}
+                      disabled={detectingBot || (!config.bot_token && !config.has_token)}
                       className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       {detectingBot ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Shield className="w-3 h-3" />}
@@ -331,7 +341,7 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={handleDiscoverChatId}
-                      disabled={discovering || !config.bot_token}
+                      disabled={discovering || (!config.bot_token && !config.has_token)}
                       className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       title="Cari Chat ID otomatis dari pesan yang sudah masuk ke bot"
                     >
@@ -376,6 +386,58 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
                     Untuk akun pribadi, buka botnya di Telegram dan tekan <span className="font-semibold">/start</span> terlebih dahulu.
                   </p>
                 </div>
+              </div>
+
+              {/* 2-Way Interactive Bot Control & AI Config */}
+              <div className="space-y-3 p-3.5 rounded-2xl border border-indigo-200 bg-indigo-50/50 shadow-2xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-xs text-slate-900 flex items-center gap-2 flex-wrap">
+                      <span>Kontrol &amp; Config via Bot Telegram (2-Arah + AI)</span>
+                      {config.bot_poller_running && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800">
+                          Aktif{config.bot_username ? ` · @${config.bot_username}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5">
+                      Scan AP, chat AI, ganti SSID/password, dan reboot AP langsung dari Telegram dengan tombol persetujuan.
+                    </div>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={config.bot_control_enabled ?? true}
+                      onChange={(e) => setConfig({ ...config, bot_control_enabled: e.target.checked })}
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  </label>
+                </div>
+
+                {(config.bot_control_enabled ?? true) && (
+                  <>
+                    <div>
+                      <label className="text-[10.5px] font-bold text-slate-700 block mb-1">
+                        Chat ID Admin Tambahan (opsional, pisahkan koma — Chat ID utama otomatis diizinkan):
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Contoh: 987654321, -1001234567890"
+                        value={allowedIdsText}
+                        onChange={(e) => setAllowedIdsText(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-indigo-200 rounded-xl focus:outline-none focus:border-indigo-500 font-mono text-slate-800"
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white border border-indigo-100 text-[10.5px] text-slate-600 space-y-1 font-mono">
+                      <div className="font-sans font-bold text-slate-800 text-[11px]">Perintah Bot Tersedia:</div>
+                      <div>• <b>/cari &lt;ip/mac&gt;</b> · <b>/track &lt;ip/mac&gt;</b> · <b>/tracked</b> · <b>/untrack</b></div>
+                      <div>• <b>/status</b> · <b>/scan</b> · <b>/ssids</b> · <b>/ap &lt;nama&gt;</b></div>
+                      <div>• <b>/setpass</b> · <b>/rename</b> · <b>/addssid</b> · <b>/delssid</b> · <b>/reboot</b></div>
+                      <div>• <b>/memori</b> · <b>/ingat &lt;aturan&gt;</b> · <b>/reset</b> · atau langsung kirim IP/MAC / chat bebas ke AI</div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Alert Triggers & Thresholds */}
@@ -616,7 +678,7 @@ export const TelegramSettingsModal: React.FC<TelegramSettingsModalProps> = ({
           <button
             type="button"
             onClick={handleTestAlert}
-            disabled={testing || !config.bot_token || !config.chat_id}
+            disabled={testing || (!config.bot_token && !config.has_token) || !config.chat_id}
             className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
             title="Kirim pesan uji coba ke bot Telegram"
           >
