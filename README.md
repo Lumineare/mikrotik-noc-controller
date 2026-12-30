@@ -11,11 +11,21 @@ REST API router, tanpa SSH, tanpa Telnet.
 
 ---
 
-## Tampilan Dashboard & Web Preview Demo (Disensor)
+## Tampilan Dashboard & Web Preview (Data Disensor)
 
-- **Preview Interaktif Offline (tanpa data sensitif):** buka langsung [`docs/preview.html`](docs/preview.html) di browser untuk mencoba simulasi **Daftar AP**, **Pelacak Klien (IP/MAC & Roaming)**, **Asisten AI (Antigravity / Claude Code) + Persetujuan Push**, dan **Bot Telegram 2-Arah** menggunakan 100% data demo acak.
+Seluruh tangkapan layar di bawah memakai data demo acak (tanpa data instansi). Anda juga dapat membuka versi interaktifnya secara offline di [`docs/preview.html`](docs/preview.html).
 
-![MikroTik NOC Fleet Controller Dashboard](frontend/src/assets/Contoh%20Web.png)
+### 1. Dashboard Daftar Access Point
+![Dashboard Daftar AP](docs/screenshots/01-dashboard-ap.png)
+
+### 2. Pelacak Klien Wi-Fi (IP / MAC) & Jejak Roaming
+![Pelacak Klien Wi-Fi dan Roaming](docs/screenshots/02-pelacak-klien.png)
+
+### 3. Asisten AI (Antigravity / Claude Code), Memori Permanen & Persetujuan Push
+![Asisten AI dan Persetujuan Push](docs/screenshots/03-asisten-ai.png)
+
+### 4. Bot Telegram 2-Arah (`/cari`, `/track`, `/scan`, `/setpass`)
+![Simulasi Bot Telegram 2-Arah](docs/screenshots/04-bot-telegram.png)
 
 ---
 
