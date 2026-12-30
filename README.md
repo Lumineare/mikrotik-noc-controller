@@ -11,21 +11,24 @@ REST API router, tanpa SSH, tanpa Telnet.
 
 ---
 
-## Tampilan Dashboard & Web Preview (Data Disensor)
+## Tampilan Dashboard & Web Preview (UI Asli · Data Disensor)
 
-Seluruh tangkapan layar di bawah memakai data demo acak (tanpa data instansi). Anda juga dapat membuka versi interaktifnya secara offline di [`docs/preview.html`](docs/preview.html).
+Tangkapan layar di bawah diambil langsung dari tampilan dashboard asli dengan seluruh nama instansi, IP, MAC, SSID, dan identitas bot disensor otomatis menggunakan data contoh. Versi simulasi interaktif offline juga tersedia di [`docs/preview.html`](docs/preview.html).
 
-### 1. Dashboard Daftar Access Point
+### 1. Dashboard Daftar Access Point & Tren Klien Harian
 ![Dashboard Daftar AP](docs/screenshots/01-dashboard-ap.png)
 
-### 2. Pelacak Klien Wi-Fi (IP / MAC) & Jejak Roaming
-![Pelacak Klien Wi-Fi dan Roaming](docs/screenshots/02-pelacak-klien.png)
+### 2. Pelacak Klien Wi-Fi (IP / MAC) & Pantauan Telegram
+![Pelacak Klien Wi-Fi](docs/screenshots/02-pelacak-klien.png)
 
-### 3. Asisten AI (Antigravity / Claude Code), Memori Permanen & Persetujuan Push
-![Asisten AI dan Persetujuan Push](docs/screenshots/03-asisten-ai.png)
+### 3. Jejak Kronologis Perpindahan AP (Roaming Trail)
+![Jejak Roaming Klien](docs/screenshots/03-jejak-roaming.png)
 
-### 4. Bot Telegram 2-Arah (`/cari`, `/track`, `/scan`, `/setpass`)
-![Simulasi Bot Telegram 2-Arah](docs/screenshots/04-bot-telegram.png)
+### 4. Asisten AI (Antigravity / Claude Code), Memori Permanen & Persetujuan Push
+![Asisten AI dan Persetujuan Push](docs/screenshots/04-asisten-ai.png)
+
+### 5. Pengaturan Bot Telegram 2-Arah (`/cari`, `/track`, `/scan`, `/setpass`)
+![Pengaturan Bot Telegram 2-Arah](docs/screenshots/05-bot-telegram.png)
 
 ---
 
