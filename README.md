@@ -11,7 +11,9 @@ REST API router, tanpa SSH, tanpa Telnet.
 
 ---
 
-## Tampilan Dashboard
+## Tampilan Dashboard & Web Preview Demo (Disensor)
+
+- **Preview Interaktif Offline (tanpa data sensitif):** buka langsung [`docs/preview.html`](docs/preview.html) di browser untuk mencoba simulasi **Daftar AP**, **Pelacak Klien (IP/MAC & Roaming)**, **Asisten AI (Antigravity / Claude Code) + Persetujuan Push**, dan **Bot Telegram 2-Arah** menggunakan 100% data demo acak.
 
 ![MikroTik NOC Fleet Controller Dashboard](frontend/src/assets/Contoh%20Web.png)
 
@@ -55,8 +57,18 @@ REST API router, tanpa SSH, tanpa Telnet.
 - **Link Quality (`100 - CCQ`)** — mendukung mode **Semua AP (Armada)** maupun per-AP dengan filter band (`2.4 GHz`, `5 GHz`, `Semua`) dan daftar klien dengan tekanan link tertinggi.
 - **AP Deployment Density** — visualisasi distribusi rata-rata sinyal klien (RSSI) seluruh AP lengkap dengan filter zona (**Baik ≥ -65 dBm**, **Sedang -65…-75 dBm**, **Lemah < -75 dBm**), pencarian AP, dan daftar 3 kolom.
 
+### Asisten AI Audit Semua AP, Memori Permanen & Persetujuan Push
+- **Audit Paralel Seluruh AP** (`POST /api/ai/fleet-audit/scan`) — memeriksa SSID standar, konsistensi password (via hash pendek tanpa pernah mengirim sandi mentah ke LLM), VLAN, status radio, bridge port, dan service tidak aman (`telnet`/`ftp`).
+- **Chat AI Multi-Engine (Antigravity CLI, Claude Code CLI & OpenAI-compatible)** (`POST /api/ai/fleet-chat`) — riwayat sesi tersimpan permanen di SQLite (`ai_chat_sessions`, `ai_chat_messages`) lengkap dengan **Memori Permanen AI** (`ai_memories`) agar aturan khusus tidak perlu diulang.
+- **Push Konfigurasi dengan Persetujuan User** (`POST /api/ai/fleet-actions/execute`) — AI hanya bisa mengusulkan aksi aman (whitelist 10 aksi), mendukung **Simulasi (Dry-Run)**, wajib klik persetujuan eksplisit (`approved=true`), dan otomatis melakukan re-audit setelah push.
+
+### Bot Telegram 2-Arah & Pelacak Klien Wi-Fi Real-Time (IP / MAC)
+- **Cari Klien Fleksibel via IP & MAC** — mendukung IPv4 penuh/parsial dan MAC format apa pun (`AA:BB:CC:DD:EE:FF`, `aa-bb-cc-dd-ee-ff`, `aabb.ccdd.eeff`, `aabbccddeeff`, atau sebagian oktet) dengan fallback scan live AP bila klien baru konek.
+- **Track Real-Time ke Telegram (`/track`)** — otomatis mengirim notifikasi Telegram setiap kali perangkat yang dipantau **pindah AP (roaming)**, **putus (offline)**, **konek kembali (online)**, atau **sinyal melemah (`≤ -78 dBm`)**.
+- **Config AP Langsung dari Telegram** — perintah `/status`, `/scan`, `/ssids`, `/ap`, `/cari`, `/track`, `/tracked`, `/untrack`, `/setpass`, `/rename`, `/addssid`, `/delssid`, `/reboot`, `/memori`, `/ingat`, `/reset` — seluruh aksi perubahan memakai tombol konfirmasi 2-tahap dan whitelist Chat ID admin.
+
 ### Pelacak Klien & Roaming
-- Pencarian klien real-time lintas seluruh armada AP berdasarkan MAC, IP, vendor OUI, atau nama perangkat kustom (`client_hostnames.json`), lengkap dengan pelacakan perpindahan AP (*roaming*).
+- Pencarian klien real-time lintas seluruh AP berdasarkan IP, MAC (format fleksibel), vendor OUI, atau nama perangkat kustom, lengkap dengan riwayat perpindahan AP (*roaming*) dan tombol **Track / Dipantau Telegram** di Web UI.
 
 ### Wireless, RF & Denah
 - Kelola SSID & Virtual AP per router: tambah, edit, hapus, enable/disable, kick client, VLAN tagging, dan security profile.
@@ -154,6 +166,112 @@ Buka `http://127.0.0.1:8090`
 
 ---
 
+## Panduan Menambahkan AI Antigravity (`agy`) & Claude Code (`claude`)
+
+Backend di `app.py` sudah terintegrasi langsung dengan **Antigravity CLI (`agy/`)** dan **Claude Code CLI (`claude-code/`)** secara lokal (tanpa perlu proxy API tambahan), serta tetap mendukung endpoint OpenAI-compatible/OmniRoute.
+
+### A. Menambahkan AI Antigravity (`agy`)
+
+1. **Install Antigravity CLI (`agy`)**
+   - Install aplikasi/CLI **Google Antigravity** sehingga `agy` tersedia di `PATH` atau di lokasi default Windows:
+     `%USERPROFILE%\AppData\Local\agy\bin\agy.exe`
+   - Verifikasi di terminal:
+     ```powershell
+     agy --version
+     ```
+   - *(Opsional)* Jika lokasi binary berbeda, set variabel `AGY_BIN` di file `.env` mengarah ke path lengkap `agy.exe`.
+
+2. **Login & Cek Daftar Model**
+   - Login ke akun Google Anda melalui aplikasi/CLI Antigravity, lalu cek model yang tersedia:
+     ```powershell
+     agy models
+     ```
+   - Contoh output model yang tersedia: `gemini-4-neon-high`, `gemini-4-carbon-low`, `gemini-4-hydrogen-high`, dll.
+
+3. **Aktifkan Model Antigravity di Controller**
+   - **Lewat Web UI:** buka menu **Asisten AI** → pilih dropdown model → pilih preset **Antigravity · ...** (`agy/gemini-4-neon-high`, dll).
+   - **Sebagai default permanen (Web & Bot Telegram):** buat/edit file `ai_config.json` (gitignored):
+     ```json
+     {
+       "model": "agy/gemini-4-neon-high",
+       "temperature": 0.4,
+       "max_tokens": 750
+     }
+     ```
+   - Backend memanggil `agy` via `--input-format stream-json --output-format stream-json` lewat `stdin` sehingga prompt audit puluhan AP tidak terpotong oleh batas panjang argumen Windows.
+
+### B. Menambahkan AI Claude Code (`claude`)
+
+1. **Install Claude Code CLI**
+   Pilih salah satu cara resmi:
+   - **Windows PowerShell (native installer — disarankan):**
+     ```powershell
+     irm https://claude.ai/install.ps1 | iex
+     ```
+   - **Atau via npm (butuh Node.js):**
+     ```powershell
+     npm install -g @anthropic-ai/claude-code
+     ```
+   - *(Catatan: jika Claude Desktop sudah terpasang, binary di `%LOCALAPPDATA%\Claude-Data\*\claude-code\*\claude.exe` juga otomatis terdeteksi. Anda juga bisa set `CLAUDE_BIN` di `.env`.)*
+
+2. **Login Akun Claude**
+   ```powershell
+   claude --version
+   claude auth login
+   ```
+   Ikuti autentikasi di browser, lalu pastikan status login aktif:
+   ```powershell
+   claude auth status
+   ```
+   Pastikan muncul `"loggedIn": true`.
+
+3. **Aktifkan Model Claude Code di Controller**
+   - **Lewat Web UI:** buka **Asisten AI** → dropdown model → pilih **Claude Code · Opus 5.6** (`claude-code/claude-opus-5-6`) atau **Claude Code · Opus 5.6 (High)** (`claude-code/claude-opus-5-6-high`).
+   - **Sebagai default permanen:** edit `ai_config.json` dengan prefix `claude-code/`:
+     ```json
+     {
+       "model": "claude-code/claude-opus-5-6-high",
+       "temperature": 0.4,
+       "max_tokens": 750
+     }
+     ```
+   - Mendukung suffix effort `-low`, `-medium`, `-high`, `-max` (misalnya `claude-code/sonnet-high` atau `claude-code/opus-high`).
+
+### C. Verifikasi di Server
+
+1. Restart `app.py` / `start.bat` setelah instalasi CLI agar `PATH` terbaru terbaca.
+2. Cek endpoint `/api/ai/models`:
+   ```powershell
+   Invoke-RestMethod http://127.0.0.1:8090/api/ai/models | ConvertTo-Json -Depth 4
+   ```
+   Pastikan indikator berikut bernilai `true`:
+   - `antigravity_cli_available: true`
+   - `claude_code_cli_available: true`
+   - `claude_code_logged_in: true`
+3. **Troubleshooting cepat:**
+   - Jalankan `claude auth login` dan `app.py` menggunakan **akun user Windows yang sama** agar kredensial lokal terbaca.
+   - Jika binary tidak terdeteksi otomatis, set `AGY_BIN` atau `CLAUDE_BIN` di file `.env`.
+
+---
+
+## Panduan Bot Telegram 2-Arah & Pelacak Klien (IP / MAC)
+
+1. Buat bot baru lewat `@BotFather` di Telegram dan salin **HTTP API Token**.
+2. Buka dashboard web → **Pengaturan Telegram**, masukkan **Bot Token**, klik **Cari Chat ID Otomatis** (kirim `/start` dulu ke bot Anda), lalu aktifkan toggle **Kontrol & Config via Bot Telegram (2-Arah + AI)**.
+3. Daftar perintah bot yang langsung siap dipakai:
+
+| Perintah | Fungsi |
+|---|---|
+| `/cari <ip \| mac \| nama>` | Cari klien Wi-Fi (bisa langsung kirim IP atau MAC di chat tanpa slash) |
+| `/track <ip \| mac>` | Tampilkan posisi + riwayat roaming & aktifkan alert real-time saat pindah AP / offline / sinyal lemah |
+| `/tracked` | Lihat daftar klien yang sedang dipantau |
+| `/untrack <ip \| mac \| all>` | Hentikan pemantauan 1 klien atau semua |
+| `/status`, `/scan`, `/ssids`, `/ap <nama>` | Monitoring & audit semua AP (SSID, password, VLAN, radio) |
+| `/setpass`, `/rename`, `/addssid`, `/delssid`, `/reboot` | Config AP cepat dengan tombol simulasi & persetujuan 2-tahap |
+| `/memori`, `/ingat <aturan>`, `/reset` | Kelola Memori Permanen AI & mulai sesi chat baru |
+
+---
+
 ## Persiapan di sisi RouterOS
 
 Aktifkan service API dan buat user khusus (jangan pakai `admin`):
@@ -212,9 +330,15 @@ Cek channel yang didukung:
 | GET | `/api/fleet/rf-distances` | Estimasi jarak & daftar tetangga RF antar-AP (Log-Distance Path Loss) |
 | POST | `/api/fleet/rf-distances/scan` | Scan RF on-demand untuk 1–12 AP terpilih agar jarak tetangga terbarui |
 | GET | `/api/wifi/diagnostics` | Link Quality (`100 - CCQ`) & AP Deployment Density (`device=all` atau per-AP) |
-| POST | `/api/ai/chat` | Chatbot AI NOC dengan konteks telemetri live router |
+| POST | `/api/ai/chat` | Chatbot AI dengan konteks telemetri live 1 router |
+| POST | `/api/ai/fleet-audit/scan` | Audit paralel semua AP (SSID, password hash, VLAN, radio, service) |
+| POST | `/api/ai/fleet-chat` | Chat AI lintas semua AP (Antigravity / Claude Code / OmniRoute) + Memori Permanen |
+| POST | `/api/ai/fleet-actions/execute` | Simulasi (`dry_run`) atau push usulan aksi AI (wajib `approved=true`) |
+| GET / POST / DELETE | `/api/ai/memories` | Kelola Memori Permanen AI (SQLite) |
+| GET | `/api/clients/search` | Pencarian cepat klien Wi-Fi via IP atau MAC (format fleksibel) |
+| GET / POST / DELETE | `/api/clients/watch` | Kelola daftar pantauan real-time klien ke Telegram |
 | GET | `/api/ai/diagnose` | Diagnosa otomatis kesehatan & keamanan router |
-| GET | `/api/ai/models` | Daftar model LLM tersedia dari OmniRoute |
+| GET | `/api/ai/models` | Daftar model tersedia (Antigravity CLI, Claude Code CLI & OmniRoute) |
 | POST | `/api/optimize/start` | Jalankan AI Optimize / Auto-RRM (dukung `device_ids` & `omniroute_model`) |
 | GET | `/api/wireless/interfaces` | Daftar SSID / virtual AP per router |
 | GET | `/api/wireless/supported-channels` | Channel valid menurut regulatory domain router |
